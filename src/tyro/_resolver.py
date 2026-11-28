@@ -1392,8 +1392,12 @@ def _get_type_hints_backported_syntax(
 def _check_type(typ: Any, value: Any) -> bool:
     """Check if a value matches a type annotation. To keep runtimes constant, only the
     first element of variable-length collections is checked."""
+    # Fast path: exact matches. Named tuples have fields that still need to be checked.
+    if type(typ) is type and type(value) is typ and not issubclass(typ, tuple):
+        return True
+
     if is_typing_typealiastype(type(typ)):
-        typ = typ.__value__
+        typ = typ.__value__  # type: ignore
     if typ is Any or SubclassableAny in type(value).__bases__:
         return True
 
@@ -1405,23 +1409,25 @@ def _check_type(typ: Any, value: Any) -> bool:
         return _check_type(args[0], value)
     if is_typing_union(origin):
         return any(_check_type(arg, value) for arg in args)
-    if is_typing_literal(origin):
-        return any(
-            _check_type(arg, value)
-            if is_typing_literal(get_origin(arg))
-            else type(arg) is type(value) and arg == value
-            for arg in args
-        )
-    if origin is None:
-        return value is None
-    if isinstance(origin, TypeVar):
-        if origin.__bound__ is not None:
-            return _check_type(origin.__bound__, value)
-        constraints = origin.__constraints__
-        return len(constraints) == 0 or any(_check_type(c, value) for c in constraints)
-    if hasattr(origin, "__supertype__"):
-        return _check_type(origin.__supertype__, value)
     if not isinstance(origin, type):
+        if is_typing_literal(origin):
+            return any(
+                _check_type(arg, value)
+                if is_typing_literal(get_origin(arg))
+                else type(arg) is type(value) and arg == value
+                for arg in args
+            )
+        if origin is None:
+            return value is None
+        if isinstance(origin, TypeVar):
+            if origin.__bound__ is not None:
+                return _check_type(origin.__bound__, value)
+            constraints = origin.__constraints__
+            return len(constraints) == 0 or any(
+                _check_type(c, value) for c in constraints
+            )
+        if hasattr(origin, "__supertype__"):
+            return _check_type(origin.__supertype__, value)
         # Forward references, parameter specifications, etc.
         return True
 

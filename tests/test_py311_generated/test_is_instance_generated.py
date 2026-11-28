@@ -29,12 +29,12 @@ from typing import (
     TextIO,
     Tuple,
     Type,
-    TypeAliasType,
     TypedDict,
     TypeVar,
 )
 
 import pytest
+from typing_extensions import TypeAliasType
 
 import tyro
 from tyro._resolver import is_instance
