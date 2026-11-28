@@ -6,11 +6,15 @@ import collections.abc
 import dataclasses
 import functools
 import inspect
+import io
+import itertools
 import sys
 import types
 import warnings
 from typing import (
+    IO,
     Any,
+    BinaryIO,
     Callable,
     Dict,
     List,
@@ -18,6 +22,7 @@ from typing import (
     Optional,
     Sequence,
     Set,
+    TextIO,
     Tuple,
     Type,
     TypeVar,
@@ -35,20 +40,24 @@ from typing_extensions import (
     get_args,
     get_origin,
     get_original_bases,
+    get_protocol_members,
     get_type_hints,
     is_typeddict,
 )
 
 from . import _unsafe_cache, conf
 from ._record import ValueRecord
-from ._singleton import is_missing, is_sentinel
+from ._singleton import SubclassableAny, is_missing, is_sentinel
 from ._typing_compat import (
     is_typing_annotated,
     is_typing_classvar,
     is_typing_final,
     is_typing_generic,
+    is_typing_literal,
+    is_typing_notrequired,
     is_typing_protocol,
     is_typing_readonly,
+    is_typing_required,
     is_typing_typealiastype,
     is_typing_union,
 )
@@ -1380,51 +1389,194 @@ def _get_type_hints_backported_syntax(
         raise e
 
 
-def _is_definitely_instance(typ: Any, value: Any) -> bool:
-    """Returns True only if `typeguard.check_type()` is certain to succeed. This lets us
-    avoid both importing and running typeguard for the most common annotations.
-
-    `False` indicates that we don't know."""
-    if typ is Any:
+def _check_type(typ: Any, value: Any) -> bool:
+    """Check if a value matches a type annotation. To keep runtimes constant, only the
+    first element of variable-length collections is checked."""
+    if is_typing_typealiastype(type(typ)):
+        typ = typ.__value__
+    if typ is Any or SubclassableAny in type(value).__bases__:
         return True
-    if isinstance(typ, type) and not hasattr(typ, "__origin__"):
-        return (
-            (typ in type(value).__mro__ or (typ is float and type(value) is int))
-            # Typeguard checks the annotations of named tuples and protocols.
-            and not (issubclass(typ, tuple) and typ is not tuple)
-            and not getattr(typ, "_is_protocol", False)
-        )
 
     origin = get_origin(typ)
     args = get_args(typ)
+    if origin is None:
+        origin = typ
+    if is_typing_annotated(origin):
+        return _check_type(args[0], value)
     if is_typing_union(origin):
-        return any(_is_definitely_instance(arg, value) for arg in args)
-    if origin is Annotated:
-        return _is_definitely_instance(args[0], value)
-    if origin is Literal:
-        return any(type(arg) is type(value) and arg == value for arg in args)
-    if origin is tuple and type(value) is tuple and len(args) > 0:
-        if args[-1] is Ellipsis:
-            return all(_is_definitely_instance(args[0], v) for v in value)
-        return len(args) == len(value) and all(
-            map(_is_definitely_instance, args, value)
+        return any(_check_type(arg, value) for arg in args)
+    if is_typing_literal(origin):
+        return any(
+            _check_type(arg, value)
+            if is_typing_literal(get_origin(arg))
+            else type(arg) is type(value) and arg == value
+            for arg in args
         )
-    if (
-        (origin is list and type(value) is list)
-        or (origin is set and type(value) is set)
-        or (origin is collections.abc.Sequence and type(value) in (list, tuple))
-    ) and len(args) == 1:
-        return all(_is_definitely_instance(args[0], v) for v in value)
-    if origin is dict and type(value) is dict and len(args) == 2:
+    if origin is None:
+        return value is None
+    if isinstance(origin, TypeVar):
+        if origin.__bound__ is not None:
+            return _check_type(origin.__bound__, value)
+        constraints = origin.__constraints__
+        return len(constraints) == 0 or any(_check_type(c, value) for c in constraints)
+    if hasattr(origin, "__supertype__"):
+        return _check_type(origin.__supertype__, value)
+    if not isinstance(origin, type):
+        # Forward references, parameter specifications, etc.
+        return True
+
+    # Numeric tower, bytes-like types.
+    if origin is float:
+        return isinstance(value, (float, int))
+    if origin is complex:
+        return isinstance(value, (complex, float, int))
+    if origin is bytes:
+        return isinstance(value, (bytes, bytearray, memoryview))
+
+    # File types. These are never base classes of concrete files.
+    if origin is TextIO or (origin is IO and args == (str,)):
+        return isinstance(value, io.TextIOBase)
+    if origin is BinaryIO or (origin is IO and args == (bytes,)):
+        return isinstance(value, (io.RawIOBase, io.BufferedIOBase))
+    if origin is IO:
+        return isinstance(value, io.IOBase)
+
+    # Structured types.
+    if is_typeddict(origin):
+        return _check_typeddict(origin, value)
+    if getattr(origin, "_is_protocol", False):
+        return _check_protocol(origin, value)
+    if issubclass(origin, tuple) and origin is not tuple:
+        return isinstance(value, origin) and all(
+            # NamedTuple annotations can be strings.
+            isinstance(annotation, str) or _check_type(annotation, getattr(value, name))
+            for name, annotation in getattr(origin, "__annotations__", {}).items()
+        )
+
+    # Callables and classes.
+    if origin is collections.abc.Callable:
+        return callable(value) and (
+            len(args) == 0
+            or not isinstance(args[0], (list, tuple))
+            or _accepts_positional_args(value, len(args[0]))
+        )
+    if origin is type:
+        return _check_class(args[0] if len(args) > 0 else Any, value)
+
+    # Collections.
+    if origin is set:
+        origin = collections.abc.Set
+    if not isinstance(value, origin):
+        return False
+    if origin is tuple:
+        if len(args) == 2 and args[1] is Ellipsis:
+            args = args[:1]
+        else:
+            if args == ((),):  # `Tuple[()]` in older versions of Python.
+                args = ()
+            # A bare `tuple` can contain anything.
+            return typ in (tuple, Tuple) or (
+                len(args) == len(value) and all(map(_check_type, args, value))
+            )
+    if len(args) == 2 and origin in _MAPPING_TYPES:
         return all(
-            _is_definitely_instance(args[0], k) and _is_definitely_instance(args[1], v)
-            for k, v in value.items()
+            _check_type(args[0], k) and _check_type(args[1], v)
+            for k, v in itertools.islice(value.items(), 1)
         )
-    return False
+    if len(args) == 1 and origin in _COLLECTION_TYPES:
+        return all(_check_type(args[0], v) for v in itertools.islice(value, 1))
+    return True
+
+
+_MAPPING_TYPES = (dict, collections.abc.Mapping, collections.abc.MutableMapping)
+_COLLECTION_TYPES = (
+    tuple,
+    list,
+    frozenset,
+    collections.abc.Set,
+    collections.abc.Sequence,
+)
+
+
+def _check_typeddict(typ: Any, value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    try:
+        hints = _get_type_hints_backported_syntax(typ, include_extras=True)
+    except NameError:
+        hints = dict.fromkeys(typ.__annotations__, Any)
+
+    required_keys = set(typ.__required_keys__)
+    for key, hint in hints.items():
+        # `__required_keys__` can be wrong when annotations are strings.
+        while True:
+            origin = get_origin(hint)
+            if is_typing_required(origin):
+                required_keys.add(key)
+            elif is_typing_notrequired(origin):
+                required_keys.discard(key)
+            elif not is_typing_readonly(origin):
+                break
+            hint = get_args(hint)[0]
+        if key in value and not _check_type(hint, value[key]):
+            return False
+    return required_keys <= value.keys() <= hints.keys()
+
+
+def _check_protocol(typ: Any, value: Any) -> bool:
+    """Check that a value has all of the members of a protocol. We don't check if the
+    signatures of methods are compatible."""
+    hints = get_type_hints(typ)
+    for name in get_protocol_members(typ):
+        if (
+            name in hints
+            and isinstance(value, type)
+            and not is_typing_classvar(get_origin(hints[name]))
+        ):
+            # Classes aren't expected to have instance attributes.
+            continue
+        if not hasattr(value, name):
+            return False
+        member = getattr(value, name)
+        if name in hints:
+            if not _check_type(hints[name], member):
+                return False
+        elif callable(getattr(typ, name)) and not callable(member):
+            return False
+    return True
+
+
+def _check_class(typ: Any, value: Any) -> bool:
+    """Check if a value matches `type[typ]`."""
+    cls = get_origin(value) or value
+    if not isinstance(cls, type):
+        return False
+    if isinstance(typ, TypeVar):
+        typ = typ.__bound__ or Union[typ.__constraints__ or (Any,)]
+    if typ is Any:
+        return True
+    if is_typing_union(get_origin(typ)):
+        return any(_check_class(arg, value) for arg in get_args(typ))
+    if getattr(typ, "_is_protocol", False):
+        return _check_protocol(typ, value)
+    return issubclass(cls, get_origin(typ) or typ)
+
+
+def _accepts_positional_args(func: Callable, num_args: int) -> bool:
+    try:
+        signature = inspect.signature(func)
+    except (TypeError, ValueError):
+        # Some builtins don't have signatures.
+        return True
+    try:
+        signature.bind(*range(num_args))
+    except TypeError:
+        return False
+    return True
 
 
 def is_instance(typ: Any, value: Any) -> bool:
-    """Typeguard-based alternative for `isinstance()`."""
+    """Alternative for `isinstance()` that supports type annotations."""
 
     # Fast path: plain types.
     if type(typ) is type:
@@ -1432,7 +1584,7 @@ def is_instance(typ: Any, value: Any) -> bool:
             return True
         return isinstance_with_fuzzy_numeric_tower(value, typ) is not False
 
-    # Fast path: Handle Union types without importing typeguard.
+    # Handle Union types.
     # This is common for subcommands: Union[Annotated[Config, ...], Annotated[Config, ...], ...]
     origin = get_origin(typ)
     if origin is Union:
@@ -1440,27 +1592,18 @@ def is_instance(typ: Any, value: Any) -> bool:
         # Recursively check each union member.
         return any(is_instance(arg, value) for arg in args)
 
-    # Fast path: Handle Annotated types by unwrapping to the base type.
+    # Handle Annotated types by unwrapping to the base type.
     if origin is Annotated:
         args = get_args(typ)
         if args:
             return is_instance(args[0], value)
 
-    # Fast path: Handle Literal types.
+    # Handle Literal types.
     if origin is Literal:
         args = get_args(typ)
         return value in args
 
-    # Fast path: common containers, enums, etc.
-    if _is_definitely_instance(typ, value):
-        return True
-
-    # Slow path: For complex types, fall back to typeguard.
-    # Import is lazy to avoid overhead when not needed.
-    import typeguard
-
     try:
-        typeguard.check_type(value, typ)
-        return True
-    except (typeguard.TypeCheckError, TypeError):
+        return _check_type(typ, value)
+    except TypeError:
         return False

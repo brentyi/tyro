@@ -1219,7 +1219,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                     f"Could not parse '{args[0]}' as Python literal: {e}"
                 ) from e
 
-            # Validate the type using typeguard.
+            # Validate the type.
             if not _resolver.is_instance(type_info.type, value):
                 raise ValueError(
                     f"Value {value} (type {type(value)}) does not match expected type {type_info.type}"
