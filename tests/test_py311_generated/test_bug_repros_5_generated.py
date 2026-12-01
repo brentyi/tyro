@@ -301,6 +301,7 @@ def test_configured_generic_subcommand_name() -> None:
 
 def test_class_in_module_with_pathlib_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     module = types.ModuleType("pathlib_utils")
+    module.__file__ = "pathlib_utils.py"
     monkeypatch.setitem(sys.modules, "pathlib_utils", module)
     exec(
         "class Foo:\n    def __init__(self, a: int) -> None:\n        self.a = a",

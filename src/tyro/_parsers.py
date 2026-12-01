@@ -627,9 +627,8 @@ class SubparsersSpecification(Record):
             if config is None or config.constructor_factory is None:
                 continue
             found_subcommand_conf = True
-            if not _resolver.is_closed(option):
-                _, annotations = _resolver.unwrap_annotated(option, "all")
-                options[i] = Annotated[(config.constructor_factory(), *annotations)]  # type: ignore
+            _, annotations = _resolver.unwrap_annotated(option, "all")
+            options[i] = Annotated[(config.constructor_factory(), *annotations)]  # type: ignore
 
         # Exit if we don't contain any struct types.
         def recursive_contains_struct_type(options: list[Any]) -> bool:

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import dataclasses
-import functools
 import inspect
 import io
 import itertools
@@ -16,6 +16,7 @@ from typing import (
     Any,
     BinaryIO,
     Callable,
+    Container,
     Dict,
     List,
     Literal,
@@ -101,19 +102,9 @@ def is_dataclass(cls: Union[Type, Callable]) -> bool:
     return dataclasses.is_dataclass(unwrap_origin_strip_extras(cls))  # type: ignore
 
 
-_resolved_fields_cache = _unsafe_cache.make_cache()
-
-
 def resolved_fields(cls: Type) -> List[Tuple[dataclasses.Field, Any]]:
     """Similar to dataclasses.fields(), but includes dataclasses.InitVar types and
     resolves forward references. Returns a list of (field, resolved type) tuples."""
-
-    # The output depends only on `cls` if there are no type parameters in scope.
-    cacheable = len(TypeParamResolver.param_assignments) == 0 and type(cls) is type
-    if cacheable:
-        cached = _resolved_fields_cache.get(cls)
-        if cached is not None:
-            return cached
 
     assert dataclasses.is_dataclass(cls)
     fields: List[Tuple[dataclasses.Field, Any]] = []
@@ -136,8 +127,6 @@ def resolved_fields(cls: Type) -> List[Tuple[dataclasses.Field, Any]]:
 
         fields.append((field, typ))
 
-    if cacheable:
-        _resolved_fields_cache[cls] = fields
     return fields
 
 
@@ -230,10 +219,6 @@ def narrow_subtypes(
         if potential_subclass is type:
             # Don't narrow to `type`. This happens when the default instance is a class;
             # it doesn't really make sense to parse this case.
-            return typ
-
-        # The most common case.
-        if potential_subclass is typ:
             return typ
 
         superclass = unwrap_annotated(typ)
@@ -458,17 +443,13 @@ def unwrap_annotated(
     return args[0], targets  # type: ignore
 
 
-def _hashable_in(obj: Any, container: Dict[Any, Any]) -> bool:
+def _hashable_in(obj: Any, container: Container[Any]) -> bool:
     """Returns `obj in container`, or `False` if `obj` isn't hashable. `Annotated[]`
     types aren't hashable when their metadata isn't."""
     try:
         return obj in container
     except TypeError:
         return False
-
-
-_resolve_params_cache = _unsafe_cache.make_cache()
-_NOT_CACHED: Any = object()
 
 
 _is_closed_cache: Dict[Any, bool] = _unsafe_cache.make_cache()
@@ -483,45 +464,38 @@ def _has_constructor_config(metadata: Tuple[Any, ...]) -> bool:
     )
 
 
-def is_closed(typ: Any, ignore_constructors: bool = False) -> bool:
+def is_closed(typ: Any) -> bool:
     """Conservative check for whether an annotation is unaffected by resolution, in any
     context. This means that it's free of type parameters, aliases, and custom
     constructors."""
     cls = type(typ)
     if cls is type or (isinstance(typ, type) and not hasattr(typ, "__args__")):
-        return ignore_constructors or not hasattr(typ, "__tyro_markers__")
+        return not hasattr(typ, "__tyro_markers__")
 
-    if not ignore_constructors:
-        out = _is_closed_cache.get(_unsafe_cache.id_key(typ))
-        if out is not None:
-            return out
+    key = _unsafe_cache.id_key(typ)
+    out = _is_closed_cache.get(key)
+    if out is not None:
+        return out
 
     if cls is _LiteralAlias:
         out = True
     elif cls is _AnnotatedAlias:
-        out = is_closed(typ.__origin__, ignore_constructors) and (
-            ignore_constructors
-            or (
-                "__tyro_markers__" not in typ.__dict__
-                and not hasattr(typ.__origin__, "__tyro_markers__")
-                and not _has_constructor_config(typ.__metadata__)
-            )
+        out = (
+            is_closed(typ.__origin__)
+            and "__tyro_markers__" not in typ.__dict__
+            and not hasattr(typ.__origin__, "__tyro_markers__")
+            and not _has_constructor_config(typ.__metadata__)
         )
     elif cls is GenericAlias:
-        out = isinstance(typ.__origin__, type) and all(
-            is_closed(arg, ignore_constructors) for arg in typ.__args__
-        )
+        out = isinstance(typ.__origin__, type) and all(map(is_closed, typ.__args__))
     elif cls in _STANDARD_ALIAS_TYPES:
-        out = all([is_closed(arg, ignore_constructors) for arg in typ.__args__])
+        out = all(map(is_closed, typ.__args__))
     elif cls is types.FunctionType:
-        out = not hasattr(typ, "__supertype__") and (
-            ignore_constructors or not hasattr(typ, "__tyro_markers__")
-        )
+        out = not hasattr(typ, "__supertype__") and not hasattr(typ, "__tyro_markers__")
     else:
         out = typ is Any or typ is Ellipsis
 
-    if not ignore_constructors:
-        _is_closed_cache[_unsafe_cache.id_key(typ)] = out
+    _is_closed_cache[key] = out
     return out
 
 
@@ -551,58 +525,24 @@ class TypeParamResolver:
     ) -> TypeOrCallable:
         """Apply type parameter assignments based on the current context."""
 
-        if not ignore_confstruct:
-            if is_closed(typ):
-                return typ
-
-            # Fast path for type parameters that are bound to simple types.
-            if isinstance(typ, TypeVar):
-                for type_from_typevar in reversed(TypeParamResolver.param_assignments):
-                    if typ in type_from_typevar:
-                        resolved: Any = type_from_typevar[typ]
-                        if is_closed(resolved):
-                            return resolved
-                        break
+        if not ignore_confstruct and is_closed(typ):
+            return typ
 
         # Search for cycles.
         if seen is None:
-            # Share work between fields with the same annotation.
-            if len(TypeParamResolver.param_assignments) == 0 and not ignore_confstruct:
-                key = _unsafe_cache.type_key(typ)
-                cached = _resolve_params_cache.get(key, _NOT_CACHED)
-                if cached is not _NOT_CACHED:
-                    return cached
-                out = TypeParamResolver._resolve_and_mark_closed(typ, set())
-                _resolve_params_cache[key] = out
-                return out
             seen = set()
+        elif _hashable_in(typ, seen):
+            # Found a cycle. We don't (currently) support recursive types.
+            return typ
         else:
-            try:
-                if typ in seen:
-                    # Found a cycle. We don't (currently) support recursive types.
-                    return typ
+            # Annotated[] types can have unhashable metadata.
+            with contextlib.suppress(TypeError):
                 seen.add(typ)
-            except TypeError:
-                # Annotated[] types can have unhashable metadata.
-                pass
 
         # Resolve types recursively.
-        if ignore_confstruct:
-            return TypeParamResolver._resolve_type_params(
-                typ, seen=seen, ignore_confstruct=True
-            )
-        return TypeParamResolver._resolve_and_mark_closed(typ, seen)
-
-    @staticmethod
-    def _resolve_and_mark_closed(typ: TypeOrCallable, seen: set[Any]) -> TypeOrCallable:
-        """Resolve a type, and keep track of results that don't need to be resolved
-        again. This makes sure that custom constructors are only applied once."""
-        out = TypeParamResolver._resolve_type_params(
-            typ, seen=seen, ignore_confstruct=False
+        return TypeParamResolver._resolve_type_params(
+            typ, seen=seen, ignore_confstruct=ignore_confstruct
         )
-        if out is not typ and is_closed(out, ignore_constructors=True):
-            _is_closed_cache[_unsafe_cache.id_key(out)] = True
-        return out
 
     @staticmethod
     def _resolve_type_params(
@@ -919,15 +859,6 @@ def resolve_generic_types(
     """If the input is a class: no-op. If it's a generic alias: returns the origin
     class, and a mapping from typevars to concrete types."""
 
-    # Fast path: plain classes without any type parameters.
-    if (
-        type(typ) is type
-        and not hasattr(typ, "__parameters__")
-        and not hasattr(typ, "__self__")
-        and not hasattr(typ, "__pydantic_generic_metadata__")
-    ):
-        return typ, {}
-
     annotations: Tuple[Any, ...] = ()
     if is_typing_annotated(get_origin(typ)):
         # ^We need this `if` statement for an obscure edge case: when `cls` is a
@@ -1068,21 +999,12 @@ def _get_type_hints_resolve_type_params(
             return out
         else:
             # Normal function.
-            raw_hints = _get_simple_function_hints(obj) if include_extras else None
-            if raw_hints is None:
-                raw_hints = _get_type_hints_backported_syntax(obj, include_extras)
             return {
                 k: TypeParamResolver.resolve_params_and_aliases(v)
-                for k, v in raw_hints.items()
+                for k, v in _get_type_hints_backported_syntax(
+                    obj, include_extras
+                ).items()
             }
-
-    # Fast path: there are no type parameters.
-    raw_hints = _get_simple_class_hints(obj) if include_extras else None
-    if raw_hints is not None:
-        return {
-            k: TypeParamResolver.resolve_params_and_aliases(v)
-            for k, v in raw_hints.items()
-        }
 
     # Get type parameter contexts for all superclasses.
     context_from_origin_type: dict[Any, TypeParamAssignmentContext] = {}
@@ -1150,18 +1072,9 @@ def _get_type_hints_resolve_type_params(
         if origin_type not in context_from_origin_type:
             continue
 
-        raw_hints = (
-            _get_own_hints(origin_type)
-            if include_extras
-            # These can have annotations that aren't their own.
-            and not hasattr(origin_type, "__pydantic_generic_metadata__")
-            and not is_typeddict(origin_type)
-            else None
+        raw_hints = _get_type_hints_backported_syntax(
+            origin_type, include_extras=include_extras
         )
-        if raw_hints is None:
-            raw_hints = _get_type_hints_backported_syntax(
-                origin_type, include_extras=include_extras
-            )
 
         # Explicit version check avoids an edge case for inherited generics.
         # Specifically: tests/test_nested.py::test_generic_inherited
@@ -1197,133 +1110,6 @@ def _get_type_hints_resolve_type_params(
             )
 
     return out
-
-
-def _get_simple_class_hints(cls: Type[Any]) -> Dict[str, Any] | None:
-    """Get annotations for a class without any generics in its MRO, and with annotations
-    that don't contain any forward references. Returns `None` if these conditions aren't
-    satisfied.
-
-    Evaluating annotations with `typing.get_type_hints()` is comparatively slow, and
-    unnecessary here."""
-    out: Dict[str, Any] = {}
-    for base in reversed(cls.__mro__):
-        base_dict = base.__dict__
-        if (
-            "__orig_bases__" in base_dict
-            or base_dict.get("__type_params__")
-            or base_dict.get("__parameters__")
-            or "__pydantic_generic_metadata__" in base_dict
-            or "__self__" in base_dict
-        ):
-            # TypedDict and NamedTuple also have `__orig_bases__`, but it's OK for these
-            # to use the slow path.
-            return None
-        hints = _get_own_hints(base)
-        if hints is None:
-            return None
-        out.update(hints)
-    return out
-
-
-def _get_own_hints(cls: Type[Any]) -> Dict[str, Any] | None:
-    """Get annotations that are defined directly in a class body, without evaluating any
-    of its parents. Returns `None` if `typing.get_type_hints()` should be used instead."""
-    if sys.version_info < (3, 14):
-        annotations = cls.__dict__.get("__annotations__")
-    else:
-        try:
-            annotations = cls.__annotations__
-        except Exception:
-            return None
-    if not annotations:
-        return {}
-
-    if getattr(cls, "__no_type_check__", False):
-        return None
-
-    module = sys.modules.get(cls.__module__, None)
-    return _evaluate_annotations(
-        annotations,
-        {} if module is None else module.__dict__,
-        # PEP 695 type parameters take precedence over names in the module.
-        {**_type_param_localns(cls), **cls.__dict__},
-    )
-
-
-def _get_simple_function_hints(func: Any) -> Dict[str, Any] | None:
-    """Same as `_get_simple_class_hints()`, but for functions."""
-    if sys.version_info < (3, 11):  # Implicit Optional[].
-        return None
-    if type(func) is not types.FunctionType or hasattr(func, "__wrapped__"):
-        return None
-    if getattr(func, "__type_params__", ()) or hasattr(func, "__no_type_check__"):
-        return None
-
-    try:
-        annotations = func.__annotations__
-    except Exception:  # Forward references in Python 3.14.
-        return None
-    return _evaluate_annotations(annotations, func.__globals__, {})
-
-
-def _evaluate_annotations(
-    annotations: Dict[str, Any], globalns: Dict[str, Any], localns: Dict[str, Any]
-) -> Dict[str, Any] | None:
-    """Evaluate annotations, if this is simple to do. Returns `None` otherwise."""
-    out: Dict[str, Any] = {}
-    for name, annotation in annotations.items():
-        if type(annotation) is str:
-            annotation = _evaluate_string_annotation(annotation, globalns, localns)
-        if annotation is None:
-            annotation = NoneType
-        if not _is_fully_evaluated(annotation):
-            return None
-        out[name] = annotation
-    return out
-
-
-@functools.lru_cache(maxsize=1024)
-def _compile_annotation(annotation: str) -> types.CodeType | None:
-    try:
-        return compile(annotation, "<string>", "eval")
-    except SyntaxError:
-        return None
-
-
-def _evaluate_string_annotation(
-    annotation: str, globalns: Dict[str, Any], localns: Dict[str, Any]
-) -> Any:
-    """Evaluate a string annotation. If anything is out of the ordinary, we return the
-    original string to indicate that `typing.get_type_hints()` should be used instead."""
-    code = _compile_annotation(annotation.strip())
-    # For simplicity, we skip annotations that contain names from the local scope.
-    if code is None or any(name in localns for name in code.co_names):
-        return annotation
-    try:
-        out = eval(code, globalns)
-    except Exception:
-        return annotation
-    return NoneType if out is None else out
-
-
-def _is_fully_evaluated(typ: Any) -> bool:
-    """Conservative check for if an annotation contains any forward references."""
-    if type(typ) is type:
-        return True
-    if isinstance(typ, type) and not hasattr(typ, "__args__"):
-        return True
-    cls = type(typ)
-    if cls not in _STANDARD_ALIAS_TYPES and cls is not GenericAlias:
-        return typ is Any or typ is Ellipsis or isinstance(typ, TypeVar)
-    if cls is _LiteralAlias:
-        return True
-    if cls is _AnnotatedAlias:
-        return _is_fully_evaluated(typ.__origin__)
-    if sys.version_info < (3, 11) and cls is GenericAlias:
-        # Older versions of `typing` don't evaluate these recursively.
-        return False
-    return all(map(_is_fully_evaluated, typ.__args__))
 
 
 def _type_param_localns(obj: Any) -> Dict[str, Any]:

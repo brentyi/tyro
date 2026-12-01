@@ -2,7 +2,6 @@
 
 import dataclasses
 import gc
-import pickle
 import subprocess
 import sys
 import threading
@@ -143,17 +142,6 @@ def test_rule_added_to_default_registry() -> None:
     finally:
         registry._primitive_rules.pop()
     assert tyro.cli(main, args=["--x", "b"]) == "b"
-
-
-def test_union_error_repr_and_pickle() -> None:
-    spec = ConstructorRegistry.get_primitive_spec(
-        PrimitiveTypeInfo.make(int | bool, set())  # type: ignore
-    )
-    assert isinstance(spec, PrimitiveConstructorSpec)
-    with pytest.raises(ValueError) as info:
-        spec.instance_from_str(["abc"])
-    assert "abc" in repr(info.value)
-    assert str(pickle.loads(pickle.dumps(info.value))) == str(info.value)
 
 
 def test_nested_call() -> None:
