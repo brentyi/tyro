@@ -217,6 +217,18 @@ def test_is_instance(typ: Any, value: Any, expected: bool) -> None:
         assert is_instance(typ, value) is expected
 
 
+@pytest.mark.skipif(sys.version_info < (3, 9), reason="Needs `list[]` syntax.")
+def test_is_instance_generic_alias() -> None:
+    # `None` isn't converted to `NoneType` here.
+    assert is_instance(eval("list[None]"), [None])
+    assert not is_instance(eval("list[None]"), [0])
+
+
+def test_is_instance_invalid_type() -> None:
+    # `issubclass()` will raise a TypeError.
+    assert not is_instance(Type[Literal[1]], int)  # type: ignore
+
+
 @pytest.mark.skipif(sys.version_info < (3, 10), reason="Needs `X | Y` syntax.")
 def test_is_instance_union_type() -> None:
     assert is_instance(List[eval("int | None")], [None])

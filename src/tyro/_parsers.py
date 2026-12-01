@@ -531,8 +531,6 @@ def _get_subcommand_config(
 def _get_full_name(typ: Any) -> str:
     """Get a name for a type, for use in warnings."""
     typ = _resolver.unwrap_annotated(typ)
-    if typ is None:
-        return "none"
     name = getattr(typ, "__name__", None)
     return f"{typ.__module__}.{name}" if name is not None else str(typ)
 

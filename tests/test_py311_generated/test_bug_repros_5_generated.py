@@ -55,6 +55,29 @@ def test_unhashable_arg_default_generic() -> None:
     assert tyro.cli(main, args="--x.0 1 2 --x.1 3".split()) == ([1, 2], 3)
 
 
+def test_unhashable_arg_default_in_generic_struct() -> None:
+    @dataclasses.dataclass
+    class Config(Generic[T]):
+        x: T
+        y: Annotated[List[T], tyro.conf.arg(default=[1, 2])]
+
+    assert tyro.cli(Config[int], args=["--x", "3"]) == Config(3, [1, 2])
+
+
+def test_tuple_default_with_wrong_length(backend: str) -> None:
+    if backend == "argparse":
+        pytest.skip("This backend always generates helptext, which isn't supported.")
+
+    @dataclasses.dataclass
+    class Config:
+        x: Tuple[int, int] = (1,)  # type: ignore
+
+    with pytest.warns(UserWarning, match="annotated with type"):
+        assert tyro.cli(Config, args=[]) == Config((1,))  # type: ignore
+    with pytest.warns(UserWarning, match="annotated with type"):
+        assert tyro.cli(Config, args=["--x", "1", "2"]) == Config((1, 2))
+
+
 def test_union_order_is_not_shared() -> None:
     """`int| str == str| int`, but these should be parsed differently."""
 
