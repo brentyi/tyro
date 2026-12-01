@@ -73,22 +73,10 @@ def _strip_dummy_prefix(name: str) -> str:
 class ArgumentDefinition(Record):
     """Structure containing everything needed to define an argument."""
 
-    _record_fields = ("intern_prefix", "extern_prefix", "subcommand_prefix", "field")
-
-    def __init__(
-        self,
-        intern_prefix: str,
-        extern_prefix: str,
-        subcommand_prefix: str,
-        field: _fields.FieldDefinition,
-    ) -> None:
-        # True prefix. (eg for the argument's dest field)
-        self.intern_prefix = intern_prefix
-        # User-facing prefix.
-        self.extern_prefix = extern_prefix
-        # Prefix for nesting.
-        self.subcommand_prefix = subcommand_prefix
-        self.field = field
+    intern_prefix: str  # True prefix. (eg for the argument's dest field)
+    extern_prefix: str  # User-facing prefix.
+    subcommand_prefix: str  # Prefix for nesting.
+    field: _fields.FieldDefinition
 
     def get_output_key(self) -> str:
         """Get key used for this arg in the parsed output dict."""
@@ -298,23 +286,6 @@ class ArgumentDefinition(Record):
 class LoweredArgumentDefinition(Record):
     """Contains fields meant to be passed directly into argparse."""
 
-    _record_fields = (
-        "instance_from_str",
-        "str_from_instance",
-        "name_or_flags",
-        "default",
-        "dest",
-        "required",
-        "action",
-        "nargs",
-        "choices",
-        "value_tokens",
-        "metavar",
-        "help",
-    )
-
-    # Defaults are defined at the class level.
-
     # Action that is called on parsed arguments. This handles conversions from strings
     # to our desired types.
     #
@@ -352,7 +323,7 @@ class LoweredArgumentDefinition(Record):
     # Note: unlike in vanilla argparse, our metavar is always a string. We handle
     # sequences, multiple arguments, etc, manually.
     metavar: Optional[str] = None
-    help: Union[str, Callable[[], str], None] = None
+    help: Optional[str] | Callable[[], str] = None
 
 
 def _get_single_non_none_union_arg(typ: Any) -> Optional[Any]:

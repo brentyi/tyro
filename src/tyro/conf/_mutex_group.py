@@ -4,11 +4,8 @@ from .._record import Record
 
 
 class _MutexGroupConfig(Record):
-    _record_fields = ("required", "title")
-
-    def __init__(self, required: bool = False, title: str | None = None) -> None:
-        self.required = required
-        self.title = title
+    required: bool = False
+    title: str | None = None
 
 
 def create_mutex_group(*, required: bool, title: str | None = None) -> object:

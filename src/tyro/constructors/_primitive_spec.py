@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import collections
 import collections.abc
+import dataclasses
 import enum
 import itertools
 import os
@@ -35,7 +36,6 @@ if TYPE_CHECKING:
 
 from .. import _fmtlib as fmt
 from .. import _resolver, _strings
-from .._record import FrozenDataclassMixin, frozen_dataclass
 from ..conf import _markers
 from ._backtracking import (
     LazyValueError,
@@ -142,8 +142,8 @@ def _format_timedelta(td: datetime.timedelta) -> str:
 T = TypeVar("T")
 
 
-@frozen_dataclass
-class PrimitiveTypeInfo(FrozenDataclassMixin):
+@dataclasses.dataclass(frozen=True)
+class PrimitiveTypeInfo:
     """Information used to generate constructors for primitive types."""
 
     type: Type
@@ -156,19 +156,6 @@ class PrimitiveTypeInfo(FrozenDataclassMixin):
     """Set of tyro markers used to configure this field."""
     _primitive_spec: PrimitiveConstructorSpec | None
     """Primitive constructor spec that was scraped from runtime annotations."""
-
-    def __init__(
-        self,
-        type: Type,
-        type_origin: Type | None,
-        markers: set[_markers.Marker],
-        _primitive_spec: PrimitiveConstructorSpec | None,
-    ) -> None:
-        attrs = self.__dict__
-        attrs["type"] = type
-        attrs["type_origin"] = type_origin
-        attrs["markers"] = markers
-        attrs["_primitive_spec"] = _primitive_spec
 
     @staticmethod
     def make(
@@ -195,8 +182,8 @@ class PrimitiveTypeInfo(FrozenDataclassMixin):
         )
 
 
-@frozen_dataclass
-class PrimitiveConstructorSpec(FrozenDataclassMixin, Generic[T]):
+@dataclasses.dataclass(frozen=True)
+class PrimitiveConstructorSpec(Generic[T]):
     """Specification for constructing a primitive type from a string.
 
     There are two ways to use this class:
@@ -234,25 +221,6 @@ class PrimitiveConstructorSpec(FrozenDataclassMixin, Generic[T]):
 
     _action: Literal["append"] | None = None
     """Internal action to use. Not part of the public API."""
-
-    def __init__(
-        self,
-        nargs: int | tuple[int, ...] | Literal["*"],
-        metavar: str,
-        instance_from_str: Callable[[list[str]], T],
-        is_instance: Callable[[Any], bool | Literal["~"]],
-        str_from_instance: Callable[[T], list[str]],
-        choices: tuple[str, ...] | None = None,
-        _action: Literal["append"] | None = None,
-    ) -> None:
-        attrs = self.__dict__
-        attrs["nargs"] = nargs
-        attrs["metavar"] = metavar
-        attrs["instance_from_str"] = instance_from_str
-        attrs["is_instance"] = is_instance
-        attrs["str_from_instance"] = str_from_instance
-        attrs["choices"] = choices
-        attrs["_action"] = _action
 
 
 def _compute_total_nargs(

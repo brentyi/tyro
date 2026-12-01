@@ -141,63 +141,29 @@ _annotation_info_cache: dict[Any, _AnnotationInfo] = _unsafe_cache.make_cache()
 
 
 class FieldDefinition(Record):
-    _record_fields = (
-        "intern_name",
-        "extern_name",
-        "type",
-        "type_stripped",
-        "default",
-        "helptext",
-        "markers",
-        "custom_constructor",
-        "argconf",
-        "mutex_group",
-        "call_argname",
-        "call_mode",
-    )
+    intern_name: str
+    extern_name: str
+    type: Type[Any] | Callable
+    """Full type, including runtime annotations."""
+    type_stripped: Type[Any] | Callable
+    default: Any
+    helptext: str | Callable[[], str | None] | None
+    markers: frozenset[Any]
+    custom_constructor: bool
 
-    def __init__(
-        self,
-        intern_name: str,
-        extern_name: str,
-        type: Type[Any] | Callable,
-        type_stripped: Type[Any] | Callable,
-        default: Any,
-        helptext: str | Callable[[], str | None] | None,
-        markers: frozenset[Any],
-        custom_constructor: bool,
-        argconf: _confstruct._ArgConfig,
-        mutex_group: _MutexGroupConfig | None,
-        call_argname: Any,
-        call_mode: Literal[
-            "kwarg", "positional", "unpack_args", "unpack_kwargs"
-        ] = "kwarg",
-    ) -> None:
-        self.intern_name = intern_name
-        self.extern_name = extern_name
-        self.type = type
-        """Full type, including runtime annotations."""
-        self.type_stripped = type_stripped
-        self.default = default
-        self.helptext = helptext
-        self.markers = markers
-        self.custom_constructor = custom_constructor
+    argconf: _confstruct._ArgConfig
+    mutex_group: _MutexGroupConfig | None
 
-        self.argconf = argconf
-        self.mutex_group = mutex_group
+    # Override the name in our kwargs. Useful whenever the user-facing argument name
+    # doesn't match the keyword expected by our callable.
+    call_argname: Any
 
-        # Override the name in our kwargs. Useful whenever the user-facing argument name
-        # doesn't match the keyword expected by our callable.
-        self.call_argname = call_argname
-
-        # How this field should be passed to the callable.
-        # - "kwarg": passed as keyword argument (default)
-        # - "positional": passed as positional argument
-        # - "unpack_args": unpacked as *args
-        # - "unpack_kwargs": unpacked as **kwargs
-        self.call_mode: Literal[
-            "kwarg", "positional", "unpack_args", "unpack_kwargs"
-        ] = call_mode
+    # How this field should be passed to the callable.
+    # - "kwarg": passed as keyword argument (default)
+    # - "positional": passed as positional argument
+    # - "unpack_args": unpacked as *args
+    # - "unpack_kwargs": unpacked as **kwargs
+    call_mode: Literal["kwarg", "positional", "unpack_args", "unpack_kwargs"] = "kwarg"
 
     marker_context = _MarkerContext
 

@@ -81,10 +81,7 @@ class TyroTypeAliasBreadCrumb(ValueRecord):
     `NewType` types. We can use type alias names to auto-populate
     subcommands."""
 
-    _record_fields = ("name",)
-
-    def __init__(self, name: str) -> None:
-        self.name = name
+    name: str
 
 
 def unwrap_origin_strip_extras(typ: TypeOrCallable) -> TypeOrCallable:

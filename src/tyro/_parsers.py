@@ -46,27 +46,22 @@ from .constructors._primitive_spec import (
 T = TypeVar("T")
 
 
-class LazyParserSpecification:
+class LazyParserSpecification(Record):
     """Lazy wrapper that defers full ParserSpecification creation until needed.
 
     Computes lightweight metadata (description) for fast help text generation,
     while deferring expensive parser construction until actually needed.
     """
 
-    def __init__(
-        self,
-        description_factory: Callable[[], str],
-        factory: Callable[[], ParserSpecification],
-    ) -> None:
-        self._description_factory = description_factory
+    # Lightweight field needed for tyro help formatting.
+    _description_factory: Callable[[], str]
 
-        # Factory for creating the full parser when needed.
-        self._factory = factory
-        self._cached: ParserSpecification | None = None
+    # Factory for creating the full parser when needed.
+    _factory: Callable[[], ParserSpecification]
+    _cached: ParserSpecification | None = None
 
     @lazy_property
     def description(self) -> str:
-        """Lightweight field needed for tyro help formatting."""
         return self._description_factory()
 
     def evaluate(self) -> ParserSpecification:
@@ -77,81 +72,40 @@ class LazyParserSpecification:
 
 
 class ArgWithContext(Record):
-    _record_fields = ("arg", "source_parser", "local_root_parser")
-
-    def __init__(
-        self,
-        arg: _arguments.ArgumentDefinition,
-        source_parser: ParserSpecification,
-        local_root_parser: ParserSpecification,
-    ) -> None:
-        self.arg = arg
-        self.source_parser = source_parser
-        """ParserSpecification that directly contains this argument."""
-        self.local_root_parser = local_root_parser
-        """Furthest ancestor of `source_parser` within the same (sub)command."""
+    arg: _arguments.ArgumentDefinition
+    source_parser: ParserSpecification
+    """ParserSpecification that directly contains this argument."""
+    local_root_parser: ParserSpecification
+    """Furthest ancestor of `source_parser` within the same (sub)command."""
 
 
 class ParserSpecification(Record):
     """Each parser contains a list of arguments and optionally some subparsers."""
 
-    _record_fields = (
-        "f",
-        "markers",
-        "_lazy_description",
-        "args",
-        "field_list",
-        "child_from_prefix",
-        "helptext_from_intern_prefixed_field_name",
-        "subparsers_from_intern_prefix",
-        "intern_prefix",
-        "extern_prefix",
-        "has_required_args",
-        "subparser_parent",
-        "prog_suffix",
-    )
+    f: Callable
+    markers: frozenset[_markers._Marker]
+    lazy_description: str | Callable[[], str | None] | None
+    args: List[_arguments.ArgumentDefinition]
+    field_list: List[_fields.FieldDefinition]
+    child_from_prefix: Dict[str, ParserSpecification]
+    helptext_from_intern_prefixed_field_name: Dict[
+        str, str | Callable[[], str | None] | None
+    ]
 
-    def __init__(
-        self,
-        f: Callable,
-        markers: frozenset[_markers._Marker],
-        description: str | Callable[[], str | None] | None,
-        args: List[_arguments.ArgumentDefinition],
-        field_list: List[_fields.FieldDefinition],
-        child_from_prefix: Dict[str, ParserSpecification],
-        helptext_from_intern_prefixed_field_name: Dict[
-            str, str | Callable[[], str | None] | None
-        ],
-        subparsers_from_intern_prefix: Dict[str, SubparsersSpecification],
-        intern_prefix: str,
-        extern_prefix: str,
-        has_required_args: bool,
-        subparser_parent: ParserSpecification | None,
-        prog_suffix: str,
-    ) -> None:
-        self.f = f
-        self.markers = markers
-        self._lazy_description = description
-        self.args = args
-        self.field_list = field_list
-        self.child_from_prefix = child_from_prefix
-        self.helptext_from_intern_prefixed_field_name = (
-            helptext_from_intern_prefixed_field_name
-        )
-        # Subparser groups that are direct children of this parser. The actual tree
-        # structure for argparse is built on-demand in apply().
-        self.subparsers_from_intern_prefix = subparsers_from_intern_prefix
-        self.intern_prefix = intern_prefix
-        self.extern_prefix = extern_prefix
-        self.has_required_args = has_required_args
-        self.subparser_parent = subparser_parent
-        self.prog_suffix = prog_suffix
+    # Subparser groups that are direct children of this parser. The actual tree
+    # structure for argparse is built on-demand in apply().
+    subparsers_from_intern_prefix: Dict[str, SubparsersSpecification]
+    intern_prefix: str
+    extern_prefix: str
+    has_required_args: bool
+    subparser_parent: ParserSpecification | None
+    prog_suffix: str
 
     @lazy_property
     def description(self) -> str:
         """Description of this parser. Docstring parsing is expensive, so we only
         evaluate this when it's needed for helptext."""
-        desc = self._lazy_description
+        desc = self.lazy_description
         if callable(desc):
             desc = desc()
         # A lazy description can evaluate to None, for example when a nested
@@ -358,7 +312,7 @@ class ParserSpecification(Record):
         parser_spec = ParserSpecification(
             f=f,
             markers=markers,
-            description=description,
+            lazy_description=description,
             args=args,
             field_list=field_list,
             child_from_prefix=child_from_prefix,
@@ -595,42 +549,16 @@ def _get_full_name(typ: Any) -> str:
 class SubparsersSpecification(Record):
     """Structure for defining subparsers. Each subparser is a parser with a name."""
 
-    _record_fields = (
-        "description",
-        "parser_from_name",
-        "default_name",
-        "intern_prefix",
-        "extern_prefix",
-        "required",
-        "default_instance",
-        "option_from_name",
-        "prog_suffix",
-        "aliases_from_name",
-    )
-
-    def __init__(
-        self,
-        description: str | Callable[[], str | None] | None,
-        parser_from_name: Dict[str, LazyParserSpecification],
-        default_name: str | None,
-        intern_prefix: str,
-        extern_prefix: str,
-        required: bool,
-        default_instance: Any,
-        option_from_name: Dict[str, Any],
-        prog_suffix: str,
-        aliases_from_name: Dict[str, Tuple[str, ...]],
-    ) -> None:
-        self.description = description
-        self.parser_from_name = parser_from_name
-        self.default_name = default_name
-        self.intern_prefix = intern_prefix
-        self.extern_prefix = extern_prefix
-        self.required = required
-        self.default_instance = default_instance
-        self.option_from_name = option_from_name
-        self.prog_suffix = prog_suffix
-        self.aliases_from_name = aliases_from_name
+    description: str | Callable[[], str | None] | None
+    parser_from_name: Dict[str, LazyParserSpecification]
+    default_name: str | None
+    intern_prefix: str
+    extern_prefix: str
+    required: bool
+    default_instance: Any
+    option_from_name: Dict[str, Any]
+    prog_suffix: str
+    aliases_from_name: Dict[str, Tuple[str, ...]]
 
     def display_name(self, canonical: str) -> str:
         """Render a subcommand name with its aliases for help output:
@@ -952,8 +880,8 @@ class SubparsersSpecification(Record):
 
             option_from_name[subcommand_name] = option
             parser_from_name[subcommand_name] = LazyParserSpecification(
-                description_factory=description_factory,
-                factory=parser_factory,
+                _description_factory=description_factory,
+                _factory=parser_factory,  # type: ignore
             )
 
         # Default parser was suppressed!

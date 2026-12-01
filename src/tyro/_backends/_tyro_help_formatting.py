@@ -17,11 +17,8 @@ from ..constructors._primitive_spec import UnsupportedTypeAnnotationError
 class _CascadedDefaultSubcommandGroupConfig(ValueRecord):
     """Group key for args from a cascaded default subcommand."""
 
-    _record_fields = ("label", "default_name")
-
-    def __init__(self, label: str, default_name: str) -> None:
-        self.label = label
-        self.default_name = default_name
+    label: str
+    default_name: str
 
 
 if TYPE_CHECKING:
@@ -854,28 +851,12 @@ def error_and_exit(
 
 
 class _ArgumentInfo(Record):
-    _record_fields = (
-        "arg",
-        "option_strings",
-        "metavar",
-        "usage_hint",
-        "subcommand_match_score",
-    )
-
-    def __init__(
-        self,
-        arg: ArgumentDefinition,
-        option_strings: tuple[str, ...],
-        metavar: str | None,
-        usage_hint: str,
-        subcommand_match_score: float,
-    ) -> None:
-        self.arg = arg
-        self.option_strings = option_strings
-        self.metavar = metavar
-        self.usage_hint = usage_hint
-        self.subcommand_match_score = subcommand_match_score
-        """Priority value used when an argument is in the current subcommand tree."""
+    arg: ArgumentDefinition
+    option_strings: tuple[str, ...]
+    metavar: str | None
+    usage_hint: str
+    subcommand_match_score: float
+    """Priority value used when an argument is in the current subcommand tree."""
 
     @lazy_property
     def help(self) -> str | None:

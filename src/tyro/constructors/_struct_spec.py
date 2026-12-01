@@ -14,7 +14,7 @@ from tyro.constructors._primitive_spec import UnsupportedTypeAnnotationError
 
 from .. import _docstrings, _resolver
 from .. import _fmtlib as fmt
-from .._record import FrozenDataclassMixin, Record, frozen_dataclass
+from .._record import Record
 from .._singleton import (
     EXCLUDE_FROM_CALL,
     MISSING,
@@ -44,14 +44,11 @@ class UnsupportedStructTypeMessage(Record):
 class InvalidDefaultInstanceError(Record):
     """Return value when a default instance is not applicable to an annotated struct type."""
 
-    _record_fields = ("message",)
-
-    def __init__(self, message: tuple[fmt._Text, ...]) -> None:
-        self.message = message
+    message: tuple[fmt._Text, ...]
 
 
-@frozen_dataclass
-class StructFieldSpec(FrozenDataclassMixin):
+@dataclasses.dataclass(frozen=True)
+class StructFieldSpec:
     """Behavior specification for a single field in our callable."""
 
     name: str
@@ -70,26 +67,9 @@ class StructFieldSpec(FrozenDataclassMixin):
     is_default_overridden: None = None
     """Deprecated. No longer used."""
 
-    def __init__(
-        self,
-        name: str,
-        type: Type,
-        default: Any,
-        helptext: str | Callable[[], str | None] | None = None,
-        _call_argname: Any = None,
-        is_default_overridden: None = None,
-    ) -> None:
-        attrs = self.__dict__
-        attrs["name"] = name
-        attrs["type"] = type
-        attrs["default"] = default
-        attrs["helptext"] = helptext
-        attrs["_call_argname"] = _call_argname
-        attrs["is_default_overridden"] = is_default_overridden
 
-
-@frozen_dataclass
-class StructConstructorSpec(FrozenDataclassMixin):
+@dataclasses.dataclass(frozen=True)
+class StructConstructorSpec:
     """Specification for a struct type, which is broken down into multiple
     fields.
 
@@ -106,14 +86,9 @@ class StructConstructorSpec(FrozenDataclassMixin):
     """Fields used to construct the callable. Each field is used as a keyword
     argument for the ``instantiate(**kwargs)`` function."""
 
-    def __init__(
-        self, instantiate: Callable[..., Any], fields: tuple[StructFieldSpec, ...]
-    ) -> None:
-        self.__dict__.update(instantiate=instantiate, fields=fields)
 
-
-@frozen_dataclass
-class StructTypeInfo(FrozenDataclassMixin):
+@dataclasses.dataclass(frozen=True)
+class StructTypeInfo:
     """Information used to generate constructors for struct types."""
 
     type: Type
@@ -130,21 +105,6 @@ class StructTypeInfo(FrozenDataclassMixin):
     """Flag indicating whether this type is being evaluated as part of a union.
     When True, allows collection types like List[Struct] or Dict[str, Struct]
     without defaults to be treated as struct types for subcommand creation."""
-
-    def __init__(
-        self,
-        type: Type,
-        markers: tuple[Any, ...],
-        default: Any,
-        _typevar_context: _resolver.TypeParamAssignmentContext,
-        in_union_context: bool,
-    ) -> None:
-        attrs = self.__dict__
-        attrs["type"] = type
-        attrs["markers"] = markers
-        attrs["default"] = default
-        attrs["_typevar_context"] = _typevar_context
-        attrs["in_union_context"] = in_union_context
 
     @staticmethod
     def make(
