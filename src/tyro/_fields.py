@@ -564,9 +564,12 @@ def _field_list_from_function(
     def get_param_helptext(name: str) -> str | None:
         nonlocal docstring_from_arg_name
         if docstring_from_arg_name is None:
-            docstring_from_arg_name = _docstrings.parse_params_from_docstring(
-                inspect.getdoc(f)
-            )
+            import docstring_parser
+
+            docstring_from_arg_name = {
+                param_doc.arg_name: param_doc.description
+                for param_doc in docstring_parser.parse(inspect.getdoc(f) or "").params
+            }
         helptext = docstring_from_arg_name.get(name)
         if helptext is None and inspect.isclass(f_before_init_unwrap):
             helptext = _docstrings.get_field_docstring(

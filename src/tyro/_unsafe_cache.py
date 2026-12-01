@@ -2,8 +2,14 @@
 
 import _thread
 import contextlib
+import functools
+import sys
 import types
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, TypeVar
+
+CallableType = TypeVar("CallableType", bound=Callable)
+
+_NOT_FOUND = object()
 
 _cache_list: List[Dict[Any, Any]] = []
 
@@ -100,10 +106,48 @@ def type_key(typ: Any) -> Any:
     return id_key(typ)
 
 
-def hashable_key(obj: Any) -> Any:
-    """Get a key that uses hash-based equality if possible, and identity otherwise."""
+def make_key(obj: Any) -> Any:
+    """Some context: https://github.com/brentyi/tyro/issues/214"""
     try:
+        # If the object is hashable, we can use it as a key directly.
         hash(obj)
         return obj
     except TypeError:
         return id_key(obj)
+
+
+def unsafe_cache(maxsize: int) -> Callable[[CallableType], CallableType]:
+    """Cache decorator that relies object IDs when arguments are unhashable. Makes the
+    very strong assumption of immutability."""
+
+    local_cache = make_cache()
+
+    def inner(f: CallableType) -> CallableType:
+        @functools.wraps(f)
+        def wrapped_f(*args, **kwargs):
+            key = tuple(make_key(arg) for arg in args) + tuple(
+                ("__kwarg__", k, make_key(v)) for k, v in kwargs.items()
+            )
+
+            cached = local_cache.get(key, _NOT_FOUND)
+            if cached is not _NOT_FOUND:
+                # Fuzzy check for cache collisions if called from a pytest test.
+                if "pytest" in sys.modules:
+                    import random
+
+                    if random.random() < 0.1:
+                        a = f(*args, **kwargs)
+                        b = cached
+                        assert a == b or str(a) == str(b)
+
+                return cached
+
+            out = f(*args, **kwargs)
+            local_cache[key] = out
+            if len(local_cache) > maxsize:
+                local_cache.pop(next(iter(local_cache)), None)
+            return out
+
+        return wrapped_f  # type: ignore
+
+    return inner
