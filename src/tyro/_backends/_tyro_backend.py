@@ -120,20 +120,16 @@ class KwargMap:
         return self._arg_from_kwarg.get(kwarg, None)
 
     def push(self, arg: _arguments.ArgumentDefinition) -> None:
-        lowered = arg.lowered
-        action = lowered.action
         self._arg_from_dest[arg.get_output_key()] = arg
-        for kwarg in lowered.name_or_flags:
+        for kwarg in arg.lowered.name_or_flags:
             assert kwarg not in self._arg_from_kwarg, "Name conflict"
             self._arg_from_kwarg[kwarg] = arg
 
-            if action is None:
-                continue
-            elif action == "store_true":
+            if arg.lowered.action == "store_true":
                 self._value_from_boolean_flag[kwarg] = True
-            elif action == "store_false":
+            elif arg.lowered.action == "store_false":
                 self._value_from_boolean_flag[kwarg] = False
-            elif action == "boolean_optional_action":
+            elif arg.lowered.action == "boolean_optional_action":
                 self._value_from_boolean_flag[kwarg] = True
                 # Short flags (like -f) cannot be inverted.
                 inv_kwarg = _arguments.flag_to_inverse(kwarg)
@@ -201,18 +197,14 @@ class KwargMap:
         return self._value_from_boolean_flag.get(kwarg, None)
 
     def pop(self, arg: _arguments.ArgumentDefinition) -> _arguments.ArgumentDefinition:
-        lowered = arg.lowered
-        action = lowered.action
         self._arg_from_dest.pop(arg.get_output_key())
-        for kwarg_ in lowered.name_or_flags:
+        for kwarg_ in arg.lowered.name_or_flags:
             self._arg_from_kwarg.pop(kwarg_)
-            if action is None:
-                continue
-            elif action == "store_true":
+            if arg.lowered.action == "store_true":
                 self._value_from_boolean_flag.pop(kwarg_)
-            elif action == "store_false":
+            elif arg.lowered.action == "store_false":
                 self._value_from_boolean_flag.pop(kwarg_)
-            elif action == "boolean_optional_action":
+            elif arg.lowered.action == "boolean_optional_action":
                 # Short flags (like -f) cannot be inverted.
                 inv_kwarg_ = _arguments.flag_to_inverse(kwarg_)
                 self._value_from_boolean_flag.pop(kwarg_)
@@ -551,7 +543,7 @@ class TyroBackend(ParserBackend):
                     # If the actual subcommand is `subcommand_name` (via manual
                     # override) and the delimiter is `-`, we don't currently
                     # support `subcommand-name`.
-                    canonical_lookup = subparser_spec.canonical_from_alias
+                    canonical_lookup = subparser_spec.canonical_from_alias()
                     for arg_value_shim in (
                         (arg_value, _strings.swap_delimiters(arg_value))
                         if not arg_value.endswith("None")
@@ -646,7 +638,7 @@ class TyroBackend(ParserBackend):
                             and next_token.lstrip("-")[:1].isalpha()
                         )
                         looks_like_subcommand = any(
-                            next_token in group.canonical_from_alias
+                            next_token in group.canonical_from_alias()
                             for group in subparser_frontier.values()
                         )
                         if not looks_like_flag and not looks_like_subcommand:
@@ -1024,7 +1016,7 @@ class TyroBackend(ParserBackend):
             subcommand_names = {
                 name
                 for group in subparser_frontier.values()
-                for name in group.canonical_from_alias
+                for name in group.canonical_from_alias()
             }
             is_optional_single = arg.lowered.nargs == "?"
             while len(args_deque) > 0:

@@ -90,16 +90,13 @@ class ArgumentDefinition(Record):
         self.subcommand_prefix = subcommand_prefix
         self.field = field
 
-        self._is_positional: bool | None = None
-
     def get_output_key(self) -> str:
         """Get key used for this arg in the parsed output dict."""
-        lowered = self.lowered
         if self.is_positional():
-            return lowered.name_or_flags[-1]
+            return self.lowered.name_or_flags[-1]
         else:
-            assert lowered.dest is not None
-            return lowered.dest
+            assert self.lowered.dest is not None
+            return self.lowered.dest
 
     def display_name(self) -> str:
         """User-facing name for error messages: the flag(s) for keyword
@@ -119,26 +116,25 @@ class ArgumentDefinition(Record):
 
     def is_positional(self) -> bool:
         """Returns True if the argument should be positional in the commandline."""
-        out = self._is_positional
-        if out is None:
-            field = self.field
-            out = (
-                # Explicit positionals.
-                _markers.Positional in field.markers
-                or (
-                    # Make required arguments positional.
-                    _markers.PositionalRequiredArgs in field.markers
-                    and _singleton.is_missing(field.default)
-                )
-                # Arguments with no names (like in DummyWrapper) should be
-                # positional.
-                or (
-                    field.extern_name == ""
-                    and field.intern_name == "__tyro_dummy_inner__"
-                )
+        return self._is_positional
+
+    @lazy_property
+    def _is_positional(self) -> bool:
+        return (
+            # Explicit positionals.
+            _markers.Positional in self.field.markers
+            or (
+                # Make required arguments positional.
+                _markers.PositionalRequiredArgs in self.field.markers
+                and _singleton.is_missing(self.field.default)
             )
-            self._is_positional = out
-        return out
+            # Arguments with no names (like in DummyWrapper) should be
+            # positional.
+            or (
+                self.field.extern_name == ""
+                and self.field.intern_name == "__tyro_dummy_inner__"
+            )
+        )
 
     def add_argument(
         self,
@@ -239,20 +235,18 @@ class ArgumentDefinition(Record):
     def get_invocation_text(self) -> tuple[fmt._Text, fmt._Text]:
         """Returns (invocation short, invocation long)."""
 
-        lowered = self.lowered
-
         # Use bright red for fixed arguments, otherwise just bold.
-        metavar_style = ("bright_red", "bold") if lowered.is_fixed() else ("bold",)
+        metavar_style = ("bright_red", "bold") if self.lowered.is_fixed() else ("bold",)
         if self.is_positional():
-            assert lowered.metavar is not None
-            invocation_short = fmt.text[metavar_style](lowered.metavar)
-            invocation_long = fmt.text(lowered.metavar)
+            assert self.lowered.metavar is not None
+            invocation_short = fmt.text[metavar_style](self.lowered.metavar)
+            invocation_long = fmt.text(self.lowered.metavar)
             return invocation_short, invocation_long
 
-        name_or_flags: list[str] = list(lowered.name_or_flags)
-        if lowered.action == "boolean_optional_action":
+        name_or_flags: list[str] = list(self.lowered.name_or_flags)
+        if self.lowered.action == "boolean_optional_action":
             name_or_flags = []
-            for name_or_flag in lowered.name_or_flags:
+            for name_or_flag in self.lowered.name_or_flags:
                 name_or_flags.append(name_or_flag)
                 # Short flags (like -f) cannot be inverted.
                 inv = flag_to_inverse(name_or_flag)
@@ -260,7 +254,7 @@ class ArgumentDefinition(Record):
                     name_or_flags.append(inv)
             # Find the first invertible flag for the short invocation display.
             first_inv = None
-            for name_or_flag in lowered.name_or_flags:
+            for name_or_flag in self.lowered.name_or_flags:
                 first_inv = flag_to_inverse(name_or_flag)
                 if first_inv is not None:
                     break
@@ -270,36 +264,33 @@ class ArgumentDefinition(Record):
             # - tyro.conf.arg(aliases=...) only adds flags, never removes the main one
             assert first_inv is not None
             invocation_short = fmt.text(
-                lowered.name_or_flags[0],
+                self.lowered.name_or_flags[0],
                 " | ",
                 first_inv,
             )
-        elif lowered.metavar is not None:
+        elif self.lowered.metavar is not None:
             invocation_short = fmt.text(
-                lowered.name_or_flags[0],
+                self.lowered.name_or_flags[0],
                 " ",
-                fmt.text[metavar_style](lowered.metavar),
+                fmt.text[metavar_style](self.lowered.metavar),
             )
         else:
-            invocation_short = fmt.text(lowered.name_or_flags[0])
+            invocation_short = fmt.text(self.lowered.name_or_flags[0])
 
-        if lowered.required is not True:
+        if self.lowered.required is not True:
             invocation_short = fmt.text("[", invocation_short, "]")
 
-        metavar_text = (
-            fmt.text[metavar_style](lowered.metavar)
-            if lowered.metavar is not None and lowered.metavar != ""
-            else None
-        )
         invocation_long_parts: list[str | fmt._Text] = []
         for i, name in enumerate(name_or_flags):
             if i > 0:
                 invocation_long_parts.append(", ")
 
             invocation_long_parts.append(name)
-            if metavar_text is not None:
+            if self.lowered.metavar is not None and self.lowered.metavar != "":
                 invocation_long_parts.append(" ")
-                invocation_long_parts.append(metavar_text)
+                invocation_long_parts.append(
+                    fmt.text[metavar_style](self.lowered.metavar)
+                )
 
         return invocation_short, fmt.text(*invocation_long_parts)
 
@@ -472,9 +463,7 @@ def _rule_apply_primitive_specs(
     bit more flexible, and lets us handle more complex types like enums and multi-type
     tuples."""
 
-    field = arg.field
-    markers = field.markers
-    if _markers.Fixed in markers:
+    if _markers.Fixed in arg.field.markers:
         lowered.instance_from_str = None
         lowered.metavar = "{fixed}"
         lowered.required = False
@@ -486,17 +475,17 @@ def _rule_apply_primitive_specs(
 
     # For positional arguments, UseAppendAction should be ignored since you can't
     # repeat a positional like `--flag val1 --flag val2`. Generate spec without it.
-    if _markers.UseAppendAction in markers and arg.is_positional():
+    if arg.is_positional() and _markers.UseAppendAction in arg.field.markers:
         spec = ConstructorRegistry.get_primitive_spec(
             PrimitiveTypeInfo.make(
-                cast(type, field.type),
-                set(markers),
+                cast(type, arg.field.type),
+                arg.field.markers,
                 exclude_markers={_markers.UseAppendAction},
             )
         )
     else:
         spec = ConstructorRegistry.get_primitive_spec_from_annotation(
-            field.type, markers
+            arg.field.type, arg.field.markers
         )
     if isinstance(spec, UnsupportedTypeAnnotationError):
         error = spec
@@ -540,7 +529,10 @@ def _rule_apply_primitive_specs(
             return
 
     # Mark lowered as required if a default is missing.
-    if _singleton.is_missing(field.default) and _markers._OPTIONAL_GROUP not in markers:
+    if (
+        _singleton.is_missing(arg.field.default)
+        and _markers._OPTIONAL_GROUP not in arg.field.markers
+    ):
         lowered.required = True
 
     # We're actually going to skip the default field: if an argument is unset, the
@@ -618,7 +610,7 @@ def _rule_apply_primitive_specs(
         lowered.instance_from_str = append_instantiator
         lowered.str_from_instance = spec.str_from_instance
         lowered.choices = spec.choices
-        lowered.value_tokens = _value_choice_tokens(field.type, markers)
+        lowered.value_tokens = _value_choice_tokens(arg.field.type, arg.field.markers)
         lowered.nargs = spec.nargs if not isinstance(spec.nargs, tuple) else "*"
         lowered.metavar = spec.metavar
         lowered.action = spec._action
@@ -628,7 +620,7 @@ def _rule_apply_primitive_specs(
         lowered.instance_from_str = spec.instance_from_str
         lowered.str_from_instance = spec.str_from_instance
         lowered.choices = spec.choices
-        lowered.value_tokens = _value_choice_tokens(field.type, markers)
+        lowered.value_tokens = _value_choice_tokens(arg.field.type, arg.field.markers)
         lowered.nargs = spec.nargs if not isinstance(spec.nargs, tuple) else "*"
         lowered.metavar = spec.metavar
         lowered.action = spec._action
@@ -675,35 +667,40 @@ def _rule_set_name_or_flag_and_dest(
     arg: ArgumentDefinition,
     lowered: LoweredArgumentDefinition,
 ) -> None:
-    markers = arg.field.markers
     extern_name = arg.field.extern_name
     if lowered.action == "store_false":
         extern_name = "no_" + extern_name
 
-    if arg.field.argconf.prefix_name is False or _markers.OmitArgPrefixes in markers:
+    if (
+        arg.field.argconf.prefix_name is False
+        or _markers.OmitArgPrefixes in arg.field.markers
+    ):
         # Strip prefixes when the argument is suppressed.
         # Still need to call make_field_name() because it converts underscores
         # to hyphens, etc.
-        name_or_flag = _strings.make_field_name((extern_name,))
-    elif _markers.OmitSubcommandPrefixes in markers and arg.subcommand_prefix != "":
+        name_or_flag = _strings.make_field_name([extern_name])
+    elif (
+        _markers.OmitSubcommandPrefixes in arg.field.markers
+        and arg.subcommand_prefix != ""
+    ):
         # Strip subcommand prefixes, but keep following
         # prefixes.`extern_prefix` can start with the prefix corresponding to
         # the parent subcommand, but end with other prefixes corresponding to
         # nested structures within the subcommand.
-        name_or_flag = _strings.make_field_name((arg.extern_prefix, extern_name))
+        name_or_flag = _strings.make_field_name([arg.extern_prefix, extern_name])
         strip_prefix = arg.subcommand_prefix + "."
         assert name_or_flag.startswith(strip_prefix), name_or_flag
         name_or_flag = name_or_flag[len(strip_prefix) :]
     else:
         # Standard prefixed name.
-        name_or_flag = _strings.make_field_name((arg.extern_prefix, extern_name))
+        name_or_flag = _strings.make_field_name([arg.extern_prefix, extern_name])
 
     # Prefix keyword arguments with --.
     if not arg.is_positional():
         name_or_flag = "--" + name_or_flag
 
     lowered.name_or_flags = (name_or_flag,)
-    lowered.dest = _strings.make_field_name((arg.intern_prefix, arg.field.intern_name))
+    lowered.dest = _strings.make_field_name([arg.intern_prefix, arg.field.intern_name])
 
 
 def _rule_positional_special_handling(

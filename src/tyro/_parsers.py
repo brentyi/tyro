@@ -640,16 +640,19 @@ class SubparsersSpecification(Record):
             return canonical
         return canonical + " (" + ", ".join(aliases) + ")"
 
-    @lazy_property
     def canonical_from_alias(self) -> Dict[str, str]:
         """Inverted alias map for fast lookup. Includes the identity mapping
         for each canonical name, so a single dict lookup resolves any
         user-typed subcommand name (canonical or alias) to its canonical
-        form."""
+        form. Cached on the spec instance."""
+        cached = self.__dict__.get("_canonical_from_alias")
+        if cached is not None:
+            return cached
         out = {name: name for name in self.parser_from_name}
         for canonical, aliases in self.aliases_from_name.items():
             for alias in aliases:
                 out[alias] = canonical
+        self._canonical_from_alias = out
         return out
 
     @staticmethod

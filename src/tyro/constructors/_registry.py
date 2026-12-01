@@ -221,9 +221,10 @@ class ConstructorRegistry:
         if type_info._primitive_spec is not None:
             return type_info._primitive_spec
 
-        registries = cls._active_registries
-        for i in range(len(registries) - 1, 0 if nondefault_only else -1, -1):
-            for spec_factory in reversed(registries[i]._primitive_rules):
+        for registry in (
+            cls._active_registries[1:] if nondefault_only else cls._active_registries
+        )[::-1]:
+            for spec_factory in registry._primitive_rules[::-1]:
                 maybe_spec = spec_factory(type_info)
                 if maybe_spec is not None:
                     return maybe_spec

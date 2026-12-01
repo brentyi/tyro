@@ -26,9 +26,6 @@ class InstantiationError(Exception):
         super().__init__(message, arg)
 
 
-_VALUE_NOT_FOUND = object()
-
-
 def unwrap_dummy(instance: Any) -> Any:
     """Unwrap any instances of `DummyWrapper`."""
     dummy_wrapper_module = sys.modules.get("tyro._dummy_wrapper")
@@ -75,10 +72,7 @@ def callable_with_args(
               returned the default.
         """
 
-        value = value_from_prefixed_field_name.get(
-            prefixed_field_name, _VALUE_NOT_FOUND
-        )
-        if value is _VALUE_NOT_FOUND:
+        if prefixed_field_name not in value_from_prefixed_field_name:
             # When would the value not be found?
             # 1. If the argument is suppressed
             # 2. If we have `tyro.conf.CascadeSubcommandArgs` at parser level
@@ -92,19 +86,21 @@ def callable_with_args(
             )
             return arg.field.default, False
         else:
-            return value, True
+            return value_from_prefixed_field_name[prefixed_field_name], True
 
-    make_field_name = _strings.make_field_name
-    arg_from_prefixed_field_name: dict[str, _arguments.ArgumentDefinition] = {
-        make_field_name((arg.intern_prefix, arg.field.intern_name)): arg
-        for arg in parser_definition.args
-    }
+    arg_from_prefixed_field_name: dict[str, _arguments.ArgumentDefinition] = {}
+    for arg in parser_definition.args:
+        arg_from_prefixed_field_name[
+            _strings.make_field_name([arg.intern_prefix, arg.field.intern_name])
+        ] = arg
 
     any_arguments_provided = False
 
     for field in parser_definition.field_list:
         value: Any
-        prefixed_field_name = make_field_name((field_name_prefix, field.intern_name))
+        prefixed_field_name = _strings.make_field_name(
+            [field_name_prefix, field.intern_name]
+        )
 
         # Resolve field type.
         field_type = field.type_stripped
@@ -113,10 +109,9 @@ def callable_with_args(
 
             # Standard arguments.
             arg = arg_from_prefixed_field_name[prefixed_field_name]
-            lowered = arg.lowered
             name_maybe_prefixed = prefixed_field_name
             consumed_keywords.add(name_maybe_prefixed)
-            if not lowered.is_fixed():
+            if not arg.lowered.is_fixed():
                 value, value_found = get_value_from_arg(name_maybe_prefixed, arg)
                 should_cast = False
 
@@ -136,7 +131,7 @@ def callable_with_args(
                         # nargs="?" is currently only used for optional positional
                         # arguments when the underlying nargs for the primitive
                         # constructor is 1. Logic for this is in _arguments.py.
-                        and lowered.nargs == "*"
+                        and arg.lowered.nargs == "*"
                     ):
                         value = []
                         should_cast = True
@@ -144,7 +139,7 @@ def callable_with_args(
                     # Value was found from the CLI, so we need to cast it with instance_from_str.
                     should_cast = True
                     any_arguments_provided = True
-                    if lowered.nargs == "?":
+                    if arg.lowered.nargs == "?":
                         # Special case for optional positional arguments: this is the
                         # only time that arguments don't come back as a list.
                         value = [value]
@@ -152,8 +147,8 @@ def callable_with_args(
                 # Attempt to cast the value to the correct type.
                 if should_cast:
                     try:
-                        assert lowered.instance_from_str is not None
-                        value = lowered.instance_from_str(value)
+                        assert arg.lowered.instance_from_str is not None
+                        value = arg.lowered.instance_from_str(value)
                     except (ValueError, TypeError) as e:
                         raise InstantiationError(
                             e.args[0] if e.args else str(e),
@@ -212,7 +207,7 @@ def callable_with_args(
                 value = subparser_def.default_instance
             else:
                 if subparser_def.aliases_from_name:
-                    subparser_name = subparser_def.canonical_from_alias.get(
+                    subparser_name = subparser_def.canonical_from_alias().get(
                         subparser_name, subparser_name
                     )
                 chosen_f = subparser_def.option_from_name[subparser_name]
@@ -288,10 +283,11 @@ def callable_with_args(
             kwargs[field.call_argname] = value
 
     # Logic for _markers._OPTIONAL_GROUP.
-    if any(
-        v is _singleton.MISSING or v is _singleton.MISSING_NONPROP
+    is_missing_list = [
+        _singleton.is_missing(v)
         for v in itertools.chain(positional_args, kwargs.values())
-    ):
+    ]
+    if any(is_missing_list):
         if not any_arguments_provided:
             # No arguments were provided in this group.
             return lambda: default_instance, consumed_keywords  # type: ignore

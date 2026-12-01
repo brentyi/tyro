@@ -109,9 +109,11 @@ def dedent(text: str) -> str:
 
 
 def hyphen_separated_from_camel_case(name: str) -> str:
-    out = re.sub(
-        "((?<=[a-z0-9])[A-Z]|(?!^)[A-Z](?=[a-z]))", get_delimiter() + r"\1", name
-    ).lower()
+    out = (
+        re.compile("((?<=[a-z0-9])[A-Z]|(?!^)[A-Z](?=[a-z]))")
+        .sub(get_delimiter() + r"\1", name)
+        .lower()
+    )
     return out
 
 
