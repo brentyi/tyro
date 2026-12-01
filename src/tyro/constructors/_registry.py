@@ -175,12 +175,17 @@ class ConstructorRegistry:
     ) -> PrimitiveConstructorSpec | UnsupportedTypeAnnotationError:
         """Get a constructor specification from a (possibly annotated) type. Results are
         shared between fields with the same annotation."""
+        if cls._has_custom_rules():
+            # Custom rules can be stateful.
+            return cls.get_primitive_spec(
+                PrimitiveTypeInfo.make(annotation, parent_markers), nondefault_only
+            )
+
         # Specifications for builtins are stateless and don't depend on markers, so they
         # can even be shared between calls to `tyro.cli()`.
         if (
             type(annotation) is type
             and annotation in _BUILTIN_TYPES
-            and not cls._has_custom_rules()
             and not nondefault_only
         ):
             if annotation not in _builtin_primitive_specs:
@@ -193,14 +198,6 @@ class ConstructorRegistry:
             _unsafe_cache.type_key(annotation),
             parent_markers,
             nondefault_only,
-            tuple(
-                [
-                    (registry, len(registry._primitive_rules))
-                    for registry in cls._active_registries
-                ]
-            )
-            if cls._has_custom_rules()
-            else (),
         )
         out = _primitive_spec_cache.get(key)
         if out is None:
@@ -230,7 +227,7 @@ class ConstructorRegistry:
                     return maybe_spec
 
         return UnsupportedTypeAnnotationError(
-            lambda: (
+            (
                 fmt.text(
                     "Unsupported type annotation ",
                     fmt.text["cyan"](str(type_info.type)),

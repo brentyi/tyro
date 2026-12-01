@@ -42,10 +42,7 @@ from .constructors._struct_spec import (
     UnsupportedStructTypeMessage,
 )
 
-_combined_context_markers = _unsafe_cache.make_thread_local_stack(frozenset())
-"""Stack of markers that should be applied to all fields. Each element includes all of
-the elements before it."""
-
+global_context_markers = _unsafe_cache.make_thread_local_stack()
 
 _DEFAULT_ARG_CONFIG = _confstruct._ArgConfig(
     None,
@@ -57,70 +54,6 @@ _DEFAULT_ARG_CONFIG = _confstruct._ArgConfig(
     constructor_factory=None,
     default=MISSING_NONPROP,
 )
-
-
-class _AnnotationInfo:
-    """Information about a field that can be inferred from only its annotation. This can
-    be shared between fields."""
-
-    def __init__(self, typ: Type[Any] | Callable) -> None:
-        # Get all Annotated[] metadata.
-        # This will unpack types in the form Annotated[type_stripped, *metadata].
-        type_stripped, metadata = _resolver.unwrap_annotated(typ, search_type="all")
-        self.type_stripped = type_stripped
-        self.helptext: str | None = None
-        self.argconf = _DEFAULT_ARG_CONFIG
-        self.has_argconf = False
-        self.markers: frozenset[Any] = frozenset()
-        self.mutex_group: _MutexGroupConfig | None = None
-        # These can be false positives, but never false negatives.
-        self.maybe_narrowable = (
-            type_stripped in (list, set, tuple)
-            if type(type_stripped) is type
-            else not is_typing_union(get_origin(type_stripped))
-        )
-        self.is_union = is_typing_union(get_origin(type_stripped))
-        if len(metadata) == 0:
-            return
-
-        # Support PEP 727 Doc objects.
-        for x in metadata:
-            if isinstance(x, Doc):
-                self.helptext = _strings.remove_single_line_breaks(
-                    _strings.dedent(x.documentation)
-                ).strip()
-                break
-
-        # Try to extract argconf overrides from type.
-        for overwrite_argconf in metadata:
-            if not isinstance(overwrite_argconf, _confstruct._ArgConfig):
-                continue
-            self.has_argconf = True
-            # Apply any annotated argument configuration values.
-            update_values = {}
-            for name in overwrite_argconf._record_fields:
-                value = getattr(overwrite_argconf, name)
-                # Handle default specially; we only want to apply it if it's
-                # explicitly set (i.e., not MISSING_NONPROP).
-                if name == "default":
-                    if value is not MISSING_NONPROP:
-                        update_values[name] = value
-                elif value is not None:
-                    update_values[name] = value
-
-            self.argconf = self.argconf.replace(**update_values)
-            if self.argconf.help is not None:
-                self.helptext = self.argconf.help
-
-        # Get markers.
-        self.markers = frozenset(x for x in metadata if isinstance(x, _markers._Marker))
-        for x in metadata:
-            if isinstance(x, _MutexGroupConfig):
-                self.mutex_group = x
-                break
-
-
-_annotation_info_cache: dict[Any, _AnnotationInfo] = _unsafe_cache.make_cache()
 
 
 class FieldDefinition(Record):
@@ -153,12 +86,11 @@ class FieldDefinition(Record):
     def marker_context(markers: tuple[_markers.Marker, ...]):
         """Context for setting markers on fields. All fields created within the
         context will have the specified markers."""
-        stack = _combined_context_markers.stack
-        stack.append(stack[-1].union(markers))
+        global_context_markers.stack.append(markers)
         try:
             yield
         finally:
-            stack.pop()
+            global_context_markers.stack.pop()
 
     @staticmethod
     def from_field_spec(field_spec: StructFieldSpec) -> FieldDefinition:
@@ -180,28 +112,54 @@ class FieldDefinition(Record):
         call_mode: Literal[
             "kwarg", "positional", "unpack_args", "unpack_kwargs"
         ] = "kwarg",
-    ) -> FieldDefinition:
+    ):
         # Narrow types.
         if typ is Any and not is_missing(default):
             typ = type(default)
 
-        key = _unsafe_cache.type_key(typ)
-        info = _annotation_info_cache.get(key)
-        if info is None:
-            info = _AnnotationInfo(typ)
-            _annotation_info_cache[key] = info
+        # Get all Annotated[] metadata.
+        # This will unpack types in the form Annotated[type_stripped, *metadata].
+        type_stripped, metadata = _resolver.unwrap_annotated(typ, search_type="all")
 
-        if info.helptext is not None:
-            helptext = info.helptext
+        # Support PEP 727 Doc objects.
+        doc_objs = tuple(x for x in metadata if isinstance(x, Doc))
+        if len(doc_objs) > 0:
+            helptext = _strings.remove_single_line_breaks(
+                _strings.dedent(doc_objs[0].documentation)
+            ).strip()
+
+        # Try to extract argconf overrides from type.
+        argconfs = tuple(x for x in metadata if isinstance(x, _confstruct._ArgConfig))
+        argconf = _DEFAULT_ARG_CONFIG
+        for overwrite_argconf in argconfs:
+            # Apply any annotated argument configuration values.
+            update_values = {}
+            for field_name in overwrite_argconf._record_fields:
+                value = getattr(overwrite_argconf, field_name)
+                # Handle default specially; we only want to apply it if it's
+                # explicitly set (i.e., not MISSING_NONPROP).
+                if field_name == "default":
+                    if value is not MISSING_NONPROP:
+                        update_values[field_name] = value
+                elif value is not None:
+                    update_values[field_name] = value
+
+            argconf = argconf.replace(**update_values)
+            if argconf.help is not None:
+                helptext = argconf.help
+
+        # Get markers.
+        markers = tuple(x for x in metadata if isinstance(x, _markers._Marker))
+        mutually_exclusive_groups = tuple(
+            x for x in metadata if isinstance(x, _MutexGroupConfig)
+        )
 
         # Include markers set via context manager.
-        markers = _combined_context_markers.stack[-1]
-        if len(info.markers) > 0:
-            markers = markers | info.markers
+        for context_markers in global_context_markers.stack:
+            markers += context_markers
 
         # Only use argconf default if field default is missing.
-        argconf = info.argconf
-        if default is MISSING_NONPROP and info.has_argconf:
+        if default is MISSING_NONPROP and len(argconfs) > 0:
             default = argconf.default
 
         # Construct field.
@@ -209,13 +167,15 @@ class FieldDefinition(Record):
             intern_name=name,
             extern_name=name if argconf.name is None else argconf.name,
             type=typ,
-            type_stripped=info.type_stripped,
+            type_stripped=type_stripped,
             default=default,
             helptext=helptext,
-            markers=markers,
+            markers=frozenset(markers),
             custom_constructor=argconf.constructor_factory is not None,
             argconf=argconf,
-            mutex_group=info.mutex_group,
+            mutex_group=mutually_exclusive_groups[0]
+            if len(mutually_exclusive_groups) > 0
+            else None,
             call_argname=(
                 call_argname_override if call_argname_override is not None else name
             ),
@@ -223,13 +183,11 @@ class FieldDefinition(Record):
         )
 
         # Be forgiving about default instances.
-        type_stripped = info.type_stripped
-        if info.maybe_narrowable:
-            type_stripped = _resolver.narrow_collection_types(type_stripped, default)
-        if info.is_union and not check_default_instances():
+        type_stripped = _resolver.narrow_collection_types(type_stripped, default)
+        if not check_default_instances():
             type_stripped = _resolver.expand_union_types(type_stripped, default)
 
-        if type_stripped is not info.type_stripped:
+        if type_stripped is not out.type_stripped:
             return out.with_new_type_stripped(type_stripped)
         else:
             return out
@@ -374,11 +332,9 @@ def field_list_from_type_or_callable(
         - UnsupportedStructTypeMessage if the type cannot be treated as a struct (e.g., not a dataclass, function, etc.).
         - InvalidDefaultInstanceError if the type can be treated as a struct, but the provided default instance is incompatible with the type.
     """
-    if (type(f) is not type or hasattr(f, "__tyro_markers__")) and len(
-        _resolver.unwrap_annotated(f, PrimitiveConstructorSpec)[1]
-    ) > 0:
+    if len(_resolver.unwrap_annotated(f, PrimitiveConstructorSpec)[1]) > 0:
         return UnsupportedStructTypeMessage(
-            lambda f=f: f"{f} should be parsed as a primitive type."
+            f"{f} should be parsed as a primitive type."
         )
 
     type_info = StructTypeInfo.make(f, default_instance, in_union_context)
@@ -437,9 +393,7 @@ def field_list_from_type_or_callable(
                     markers=type_info.markers,
                 )
 
-    return UnsupportedStructTypeMessage(
-        lambda: f"{type_orig} is not a valid struct type!"
-    )
+    return UnsupportedStructTypeMessage(f"{type_orig} is not a valid struct type!")
 
 
 def _field_list_from_function(
@@ -453,14 +407,12 @@ def _field_list_from_function(
 
     f_origin = get_origin(f)
     if getattr(f_origin, "__module__", None) in ("collections.abc", "builtins"):
-        return UnsupportedStructTypeMessage(
-            lambda: f"`{f}` is not a valid struct type!"
-        )
+        return UnsupportedStructTypeMessage(f"`{f}` is not a valid struct type!")
 
     try:
         params = list(inspect.signature(f).parameters.values())
     except ValueError:
-        return UnsupportedStructTypeMessage(lambda: f"Could not get signature for {f}!")
+        return UnsupportedStructTypeMessage(f"Could not get signature for {f}!")
 
     # `f` that is called (output) may be different from what we want to
     # inspect.
@@ -583,7 +535,7 @@ def _field_list_from_function(
         try:
             hints = _resolver.get_type_hints_resolve_type_params(f, include_extras=True)
         except TypeError:
-            return UnsupportedStructTypeMessage(lambda: f"Could not get hints for {f}!")
+            return UnsupportedStructTypeMessage(f"Could not get hints for {f}!")
 
     # Expect non-empty type hints from classes.
     #
@@ -601,7 +553,7 @@ def _field_list_from_function(
     if (len(hints) == 0 or len(params) == 0) and not inspect.isfunction(
         f_before_init_unwrap
     ):
-        return UnsupportedStructTypeMessage(lambda: f"Empty hints for {f}!")
+        return UnsupportedStructTypeMessage(f"Empty hints for {f}!")
 
     field_list = []
     for param in params:

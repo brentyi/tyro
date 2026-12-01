@@ -75,22 +75,10 @@ def _should_use_utf8_drawing_chars() -> bool:
 
 
 def get_terminal_columns() -> int:
-    """Equivalent to `shutil.get_terminal_size().columns`, without importing `shutil`."""
-    shutil = sys.modules.get("shutil")
-    if shutil is not None:
-        return shutil.get_terminal_size().columns
+    # We only need this for printing helptext and errors.
+    import shutil
 
-    try:
-        columns = int(os.environ["COLUMNS"])
-    except (KeyError, ValueError):
-        columns = 0
-    if columns <= 0:
-        try:
-            assert sys.__stdout__ is not None
-            columns = os.get_terminal_size(sys.__stdout__.fileno()).columns
-        except (AssertionError, AttributeError, ValueError, OSError):
-            columns = 0
-    return columns if columns > 0 else 80
+    return shutil.get_terminal_size().columns
 
 
 # Base classes.

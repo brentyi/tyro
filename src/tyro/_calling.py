@@ -3,17 +3,24 @@ namespaces."""
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import itertools
-import sys
 from functools import partial
-from typing import Any, Callable, TypeVar, Union
+from typing import Any, Callable, Generic, TypeVar, Union
+
+from typing_extensions import Annotated
 
 from . import _arguments, _parsers, _resolver, _singleton, _strings
-from .conf import _markers
+from .conf import _confstruct, _markers
 from .constructors._primitive_spec import UnsupportedTypeAnnotationError
 
 T = TypeVar("T")
+
+
+@dataclasses.dataclass(frozen=True)
+class DummyWrapper(Generic[T]):
+    __tyro_dummy_inner__: Annotated[T, _confstruct.arg(name="")]
 
 
 class InstantiationError(Exception):
@@ -28,10 +35,8 @@ class InstantiationError(Exception):
 
 def unwrap_dummy(instance: Any) -> Any:
     """Unwrap any instances of `DummyWrapper`."""
-    dummy_wrapper_module = sys.modules.get("tyro._dummy_wrapper")
-    if dummy_wrapper_module is not None:
-        while isinstance(instance, dummy_wrapper_module.DummyWrapper):
-            instance = instance.__tyro_dummy_inner__
+    while isinstance(instance, DummyWrapper):
+        instance = instance.__tyro_dummy_inner__
     return instance
 
 

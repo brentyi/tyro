@@ -120,7 +120,7 @@ assert tyro.cli(main, args=[]) == 3
 def test_stacks_are_unwound() -> None:
     from tyro import _fields, _unsafe_cache
 
-    stack = _fields._combined_context_markers.stack
+    stack = _fields.global_context_markers.stack
     length = len(stack)
     with _unsafe_cache.cache_scope():
         stack.append(frozenset())  # Never popped.

@@ -169,6 +169,8 @@ class ParserSpecification(Record):
         #
         # Why don't we always use a dummy dataclass?
         # => Docstrings for inner structs are currently lost when we nest struct types.
+        from . import _calling
+
         # Resolve the type of `f`, generate a field list.
         # Try once first to avoid calling field_list_from_type_or_callable twice.
         f_for_field_list = f
@@ -187,11 +189,11 @@ class ParserSpecification(Record):
             if isinstance(
                 out, UnsupportedStructTypeMessage
             ) and f_unwrapped is not type(None):
-                from ._dummy_wrapper import DummyWrapper
-
                 try:
-                    f_for_field_list = DummyWrapper[f]  # type: ignore
-                    default_instance_for_field_list = DummyWrapper(default_instance)  # type: ignore
+                    f_for_field_list = _calling.DummyWrapper[f]  # type: ignore
+                    default_instance_for_field_list = _calling.DummyWrapper(
+                        default_instance
+                    )  # type: ignore
                     out = _fields.field_list_from_type_or_callable(
                         f=f_for_field_list,
                         default_instance=default_instance_for_field_list,

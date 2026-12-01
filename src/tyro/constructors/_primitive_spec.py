@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import collections
 import collections.abc
+import contextlib
 import dataclasses
 import datetime
 import enum
+import inspect
 import itertools
 import os
 import re
@@ -42,19 +44,9 @@ from ._backtracking import parse_with_backtracking
 class UnsupportedTypeAnnotationError(Exception):
     """Exception raised when a type annotation is not supported."""
 
-    def __init__(
-        self,
-        message: tuple[fmt._Text, ...] | Callable[[], tuple[fmt._Text, ...]],
-    ):
-        # Formatting type annotations can be slow, and the message is rarely used.
-        self._message = message
+    def __init__(self, message: tuple[fmt._Text, ...]):
+        self.message = message
         super().__init__()
-
-    @property
-    def message(self) -> tuple[fmt._Text, ...]:
-        if callable(self._message):
-            self._message = self._message()
-        return self._message
 
 
 _TIMEDELTA_ISO8601 = (
@@ -287,31 +279,24 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         ):
             return None
 
-        constructor = cast(Any, type_info.type)
-        if type_info.type in (bytes, bytearray):
-            # `bytes`/`bytearray` need an explicit encoding.
-            def instance_from_str(args: list[str]) -> Any:
-                return constructor(args[0], "ascii")
-
-            def str_from_instance(instance: Any) -> list[str]:
-                # Use the string that would be passed into the commandline, when the
-                # input is something that we'd be able to parse.
-                try:
+        def str_from_instance(instance: Any) -> list[str]:
+            # Use the string that would be passed into the commandline, when the
+            # input is something that we'd be able to parse.
+            if isinstance(instance, (bytes, bytearray)):
+                with contextlib.suppress(UnicodeDecodeError):
                     return [instance.decode("ascii")]
-                except (AttributeError, UnicodeDecodeError):
-                    return [str(instance)]
-        else:
-            # The others accept the string directly.
-            def instance_from_str(args: list[str]) -> Any:
-                return constructor(args[0])
-
-            def str_from_instance(instance: Any) -> list[str]:
-                return [str(instance)]
+            return [str(instance)]
 
         return PrimitiveConstructorSpec(
             nargs=1,
             metavar=type_info.type.__name__.upper(),
-            instance_from_str=instance_from_str,
+            instance_from_str=lambda args: (
+                # `bytes`/`bytearray` need an explicit encoding; the others
+                # accept the string directly.
+                type_info.type(args[0], "ascii")
+                if type_info.type in (bytes, bytearray)
+                else type_info.type(args[0])
+            ),
             # issubclass(type(x), y) here is preferable over isinstance(x, y)
             # due to quirks in the numeric tower.
             is_instance=lambda x: _resolver.isinstance_with_fuzzy_numeric_tower(
@@ -438,7 +423,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
     @registry.primitive_rule
     def enum_rule(type_info: PrimitiveTypeInfo) -> PrimitiveConstructorSpec | None:
         if not (
-            isinstance(type_info.type, type) and issubclass(type_info.type, enum.Enum)
+            inspect.isclass(type_info.type) and issubclass(type_info.type, enum.Enum)
         ):
             return None
         cast_type = cast(Type[enum.Enum], type_info.type)
@@ -585,7 +570,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         )
         if isinstance(inner_spec, UnsupportedTypeAnnotationError):
             return UnsupportedTypeAnnotationError(
-                lambda: (
+                (
                     fmt.text(
                         "Could not create sequence primitive spec from ",
                         fmt.text["cyan"](f"`{type_info.type}`"),
@@ -671,7 +656,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             )
             if isinstance(spec, UnsupportedTypeAnnotationError):
                 return UnsupportedTypeAnnotationError(
-                    lambda: (
+                    (
                         fmt.text(
                             "Could not create tuple primitive spec from ",
                             fmt.text["cyan"](f"`{type_info.type}`"),
@@ -772,7 +757,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         )
         if isinstance(key_spec, UnsupportedTypeAnnotationError):
             return UnsupportedTypeAnnotationError(
-                lambda: (
+                (
                     fmt.text(
                         "Could not create dict primitive spec from ",
                         fmt.text["cyan"](f"`{type_info.type}`"),
@@ -783,7 +768,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             )
         if isinstance(val_spec, UnsupportedTypeAnnotationError):
             return UnsupportedTypeAnnotationError(
-                lambda: (
+                (
                     fmt.text(
                         "Could not create dict primitive spec from ",
                         fmt.text["cyan"](f"`{type_info.type}`"),
@@ -944,7 +929,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             )
             if isinstance(option_spec, UnsupportedTypeAnnotationError):
                 return UnsupportedTypeAnnotationError(
-                    lambda: (
+                    (
                         fmt.text(
                             "Could not create union primitive spec from ",
                             fmt.text["cyan"](f"`{type_info.type}`"),
