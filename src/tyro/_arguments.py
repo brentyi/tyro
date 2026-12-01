@@ -4,6 +4,7 @@ argparse's `add_argument()`."""
 from __future__ import annotations
 
 import collections.abc
+import shlex
 import sys
 from typing import (
     TYPE_CHECKING,
@@ -19,7 +20,7 @@ from typing import (
 
 from typing_extensions import get_args, get_origin
 
-from . import _fields, _settings, _singleton, _strings, _unsafe_cache
+from . import _fields, _settings, _singleton, _strings
 from . import _fmtlib as fmt
 from ._record import Record, lazy_property
 from ._typing_compat import is_typing_union
@@ -125,9 +126,7 @@ class ArgumentDefinition(Record):
         )
 
     def add_argument(
-        self,
-        parser: Union[argparse.ArgumentParser, argparse._ArgumentGroup],
-        include_helptext: bool = True,
+        self, parser: Union[argparse.ArgumentParser, argparse._ArgumentGroup]
     ) -> None:
         """Add a defined argument to a parser."""
 
@@ -143,9 +142,7 @@ class ArgumentDefinition(Record):
         name_or_flags = kwargs.pop("name_or_flags")
 
         # Evaluate lazy help if callable.
-        if not include_helptext:
-            kwargs.pop("help", None)
-        elif "help" in kwargs and callable(kwargs["help"]):
+        if "help" in kwargs and callable(kwargs["help"]):
             kwargs["help"] = kwargs["help"]()
 
         if self.is_positional():
@@ -375,9 +372,6 @@ def _rule_handle_boolean_flags(
     return
 
 
-_value_choice_tokens_cache = _unsafe_cache.make_cache()
-
-
 def _value_choice_tokens(
     typ: Any, markers: frozenset[_markers.Marker]
 ) -> Tuple[str, ...]:
@@ -402,23 +396,13 @@ def _value_choice_tokens(
         and spec.choices is not None
     ):
         return spec.choices
-
-    if type(typ) is type:
-        return ()
-
-    # Share work between fields with the same annotation.
-    key = (_unsafe_cache.type_key(typ), markers)
-    out = _value_choice_tokens_cache.get(key)
-    if out is None:
-        out = tuple(
-            dict.fromkeys(
-                token
-                for arg_type in get_args(typ)
-                for token in _value_choice_tokens(arg_type, markers)
-            )
+    return tuple(
+        dict.fromkeys(
+            token
+            for arg_type in get_args(typ)
+            for token in _value_choice_tokens(arg_type, markers)
         )
-        _value_choice_tokens_cache[key] = out
-    return out
+    )
 
 
 def _rule_apply_primitive_specs(
@@ -801,7 +785,7 @@ def generate_argument_helptext(
             # In all cases, we want to display (default: 0 1 2 3), for consistency with
             # the format that argparse expects when we set nargs.
             assert default is not None
-            default_label = " ".join(map(_strings.shell_quote, map(str, default)))
+            default_label = " ".join(map(shlex.quote, map(str, default)))
         else:
             default_label = str(default)
 

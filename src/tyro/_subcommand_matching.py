@@ -3,10 +3,7 @@ from __future__ import annotations
 import sys
 from typing import Any, Dict, Literal, Tuple
 
-from tyro.constructors._registry import (
-    ConstructorRegistry,
-    check_default_instances_context,
-)
+from tyro.constructors._registry import check_default_instances_context
 from tyro.constructors._struct_spec import (
     InvalidDefaultInstanceError,
     UnsupportedStructTypeMessage,
@@ -28,22 +25,6 @@ def _strip_subcommand_configs(typ: Any) -> Any:
     ):
         return unwrapped
     return typ
-
-
-def _is_definitely_incompatible(typ: Any, default: Any) -> bool:
-    """Returns True if we're certain that `_recursive_struct_match()` will return an
-    error. This is much cheaper to check."""
-    typ = _strip_subcommand_configs(typ)
-    if ConstructorRegistry._has_custom_rules() or type(typ) is not type:
-        return False
-    if typ is type(None):
-        return default is not None
-    return (
-        hasattr(typ, "__dataclass_fields__")
-        and not hasattr(typ, "__parameters__")
-        and not hasattr(typ, "__tyro_markers__")
-        and not isinstance(default, typ)
-    )
 
 
 def _count_matching_fields(
@@ -154,9 +135,7 @@ def match_subcommand(
         key = _unsafe_cache.type_key(_strip_subcommand_configs(subcommand_type))
         is_match = is_match_cache.get(key)
         if is_match is None:
-            is_match = not _is_definitely_incompatible(
-                subcommand_type, default
-            ) and not isinstance(
+            is_match = not isinstance(
                 _recursive_struct_match(subcommand_type, default, root=True),
                 InvalidDefaultInstanceError,
             )

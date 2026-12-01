@@ -977,14 +977,8 @@ class TyroBackend(ParserBackend):
 
         # Consume arguments based on nargs.
         # https://docs.python.org/3/library/argparse.html#nargs
-        nargs = arg.lowered.nargs
-        if isinstance(nargs, int):
-            for _ in range(nargs):
-                # Fast path for tokens that can't be flags.
-                if len(args_deque) > 0 and args_deque[0][:1] != "-":
-                    arg_values.append(str(args_deque.popleft()))
-                    continue
-
+        if isinstance(arg.lowered.nargs, int):
+            for _ in range(arg.lowered.nargs):
                 # A flag-like token or the `--` end-of-options marker is not
                 # swallowed as a value (unless explicitly attached via `=`, or we
                 # are past a `--`). This is intentionally stricter than argparse

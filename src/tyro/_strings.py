@@ -41,7 +41,7 @@ def get_delimiter() -> Literal["-", "_"]:
 
 def swap_delimiters(p: str) -> str:
     """Replace hyphens with underscores (or vice versa) except when at the start or end."""
-    if ("_" if _state.delimiter == "-" else "-") not in p:
+    if ("_" if get_delimiter() == "-" else "-") not in p:
         # Nothing to replace.
         return p
     if get_delimiter() == "-":
@@ -65,14 +65,7 @@ def swap_delimiters_in_field_name(field_name: str) -> str:
     Unlike ``make_field_name()``, preserve empty components so unknown option names
     are not collapsed into valid ones.
     """
-    return _swap_delimiters_in_field_name(field_name, _state.delimiter)
-
-
-@functools.lru_cache(maxsize=4096)
-def _swap_delimiters_in_field_name(field_name: str, delimiter: str) -> str:
-    # `delimiter` is only used as a cache key.
-    del delimiter
-    return ".".join([swap_delimiters(part) for part in field_name.split(".")])
+    return ".".join(swap_delimiters(part) for part in field_name.split("."))
 
 
 def make_field_name(parts: Iterable[str]) -> str:
@@ -216,21 +209,6 @@ def _get_ansi_pattern() -> re.Pattern:
 
 def strip_ansi_sequences(x: str):
     return _get_ansi_pattern().sub("", x)
-
-
-_SHELL_SAFE_CHARS = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@%+=:,./-"
-)
-
-
-def shell_quote(x: str) -> str:
-    """Same as `shlex.quote()`. Only imports `shlex` when it's needed."""
-    if len(x) > 0 and _SHELL_SAFE_CHARS.issuperset(x):
-        return x
-
-    import shlex
-
-    return shlex.quote(x)
 
 
 def multi_metavar_from_single(single: str) -> str:

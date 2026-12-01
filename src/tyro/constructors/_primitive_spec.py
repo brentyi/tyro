@@ -3,6 +3,7 @@ from __future__ import annotations
 import collections
 import collections.abc
 import dataclasses
+import datetime
 import enum
 import itertools
 import os
@@ -30,19 +31,12 @@ from typing_extensions import TYPE_CHECKING, assert_never, get_args, get_origin
 from .._typing_compat import is_typing_literal, is_typing_union
 
 if TYPE_CHECKING:
-    import datetime
-
     from ._registry import ConstructorRegistry
 
 from .. import _fmtlib as fmt
 from .. import _resolver, _strings
 from ..conf import _markers
-from ._backtracking import (
-    LazyValueError,
-    get_scalar_fns,
-    mark_scalar_fns,
-    parse_with_backtracking,
-)
+from ._backtracking import parse_with_backtracking
 
 
 class UnsupportedTypeAnnotationError(Exception):
@@ -76,8 +70,6 @@ _TIMEDELTA_ISO8601 = (
 
 
 def _parse_timedelta(s: str) -> datetime.timedelta:
-    import datetime
-
     # Plain numeric value is treated as seconds. OverflowError covers inputs
     # like "inf" or "1e400", which parse as floats but exceed timedelta's range.
     try:
@@ -108,8 +100,6 @@ def _parse_timedelta(s: str) -> datetime.timedelta:
 
 
 def _format_timedelta(td: datetime.timedelta) -> str:
-    import datetime
-
     if td == datetime.timedelta(0):
         return "PT0S"
     sign = ""
@@ -315,8 +305,6 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             def instance_from_str(args: list[str]) -> Any:
                 return constructor(args[0])
 
-            mark_scalar_fns(instance_from_str, constructor)
-
             def str_from_instance(instance: Any) -> list[str]:
                 return [str(instance)]
 
@@ -480,12 +468,6 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
 
     @registry.primitive_rule
     def datetime_rule(type_info: PrimitiveTypeInfo) -> PrimitiveConstructorSpec | None:
-        # If datetime isn't imported, the type can't be a datetime type.
-        if "datetime" not in sys.modules:
-            return None
-
-        import datetime
-
         if type_info.type not in (datetime.datetime, datetime.date, datetime.time):
             return None
         return PrimitiveConstructorSpec(
@@ -507,11 +489,6 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
 
     @registry.primitive_rule
     def timedelta_rule(type_info: PrimitiveTypeInfo) -> PrimitiveConstructorSpec | None:
-        if "datetime" not in sys.modules:
-            return None
-
-        import datetime
-
         if type_info.type is not datetime.timedelta:
             return None
         return PrimitiveConstructorSpec(
@@ -627,9 +604,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                 is_repeating=True,
             )
             if result is None:
-                raise LazyValueError(
-                    lambda: f"Could not find valid parse for arguments: {args}"
-                )
+                raise ValueError(f"Could not find valid parse for arguments: {args}")
             out = result
 
             assert container_type is not None
@@ -707,17 +682,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                 )
             inner_specs.append(spec)
 
-        scalar_fns = [get_scalar_fns(spec) for spec in inner_specs]
-        all_scalar = all(map(callable, scalar_fns))
-
         def instance_from_str(args: list[str]) -> tuple:
-            # Fast path: we don't need to backtrack for simple types.
-            if all_scalar and len(args) == len(scalar_fns):
-                try:
-                    return tuple([fn(arg) for fn, arg in zip(scalar_fns, args)])  # type: ignore
-                except ValueError:
-                    pass
-
             # Use backtracking for all cases (both fixed and variable nargs).
             # Complexity is bad, O(k^n), where k is the max number of nargs.
             # options and n is the number of tuple elements. We could revisit,
@@ -728,15 +693,10 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                 is_repeating=False,
             )
             if result is None:
-                raise LazyValueError(
-                    lambda: (
-                        f"Could not parse arguments {args} into tuple type {type_info.type}"
-                    )
+                raise ValueError(
+                    f"Could not parse arguments {args} into tuple type {type_info.type}"
                 )
             return tuple(result)
-
-        if all_scalar and len(scalar_fns) > 0:
-            mark_scalar_fns(instance_from_str, tuple(scalar_fns))  # type: ignore
 
         def str_from_instance(instance: tuple) -> list[str]:
             out = []
@@ -1035,8 +995,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         metavar = _strings.join_union_metavars(metavar_parts)
 
         def union_instantiator(strings: list[str]) -> Any:
-            # Error messages are formatted only if all options fail.
-            errors: list[Callable[[], str]] = []
+            errors = []
             for t, option_spec in option_specs:
                 # Check if NoneType is disallowed.
                 if t is type(None) and _markers.DisallowNone in type_info.markers:
@@ -1047,39 +1006,33 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                     x not in option_spec.choices for x in strings
                 ):
                     errors.append(
-                        lambda t=t, choices=option_spec.choices: (
-                            f"{t}: {strings} does not match choices {choices}"
-                        )
+                        f"{t}: {strings} does not match choices {option_spec.choices}"
                     )
                     continue
 
                 # Try passing input into instantiator.
-                nargs = option_spec.nargs
-                if (
-                    nargs == "*"
-                    or (isinstance(nargs, int) and len(strings) == nargs)
-                    or (isinstance(nargs, tuple) and len(strings) in nargs)
-                ):
+                nargs_match = False
+                if isinstance(option_spec.nargs, int):
+                    nargs_match = len(strings) == option_spec.nargs
+                elif isinstance(option_spec.nargs, tuple):
+                    nargs_match = len(strings) in option_spec.nargs
+                elif option_spec.nargs == "*":
+                    nargs_match = True
+
+                if nargs_match:
                     try:
                         return option_spec.instance_from_str(strings)
                     except ValueError as e:
                         # Failed, try next instantiator.
-                        errors.append(
-                            lambda t=t, e=e: f"{t}: {e.args[0] if e.args else e}"
-                        )
+                        errors.append(f"{t}: {e.args[0] if e.args else e}")
                 else:
                     errors.append(
-                        lambda t=t, option_spec=option_spec: (
-                            f"{t}: input length {len(strings)} did not match expected"
-                            f" argument count {option_spec.nargs} of `{option_spec.metavar}`"
-                        )
+                        f"{t}: input length {len(strings)} did not match expected"
+                        f" argument count {option_spec.nargs} of `{option_spec.metavar}`"
                     )
-            raise LazyValueError(
-                lambda: (
-                    f"no type matching {metavar} could be instantiated from"
-                    f" {strings}.\n\nGot errors:  \n- "
-                    + "\n- ".join([error() for error in errors])
-                )
+            raise ValueError(
+                f"no type matching {metavar} could be instantiated from"
+                f" {strings}.\n\nGot errors:  \n- " + "\n- ".join(errors)
             )
 
         def str_from_instance(instance: Any) -> list[str]:

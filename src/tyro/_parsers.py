@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numbers
 import warnings
 from typing import (
     Any,
@@ -343,13 +344,6 @@ class ParserSpecification(Record):
         return args
 
 
-def _is_number(value: Any) -> bool:
-    # We avoid importing this unless it's needed.
-    import numbers
-
-    return isinstance(value, numbers.Number)
-
-
 def handle_field(
     field: _fields.FieldDefinition,
     parent_classes: Set[Any],
@@ -374,9 +368,8 @@ def handle_field(
         and field.argconf.constructor_factory is None
         # The numeric tower in Python is wacky. This logic is non-critical, so
         # we'll just skip it (+the complexity) for numbers.
-        and type(field.default) not in (int, float, bool)
+        and not isinstance(field.default, numbers.Number)
         and not _resolver.is_instance(field.type_stripped, field.default)
-        and not _is_number(field.default)
     ):
         # If the default value doesn't match the resolved type, we expand the
         # type. This is inspired by https://github.com/brentyi/tyro/issues/88.
@@ -393,18 +386,14 @@ def handle_field(
 
     # Force primitive if (1) the field is annotated with a primitive constructor spec, or (2) if
     # a custom primitive exists for the type.
-    if (
-        type(field.type) is type
-        and not hasattr(field.type, "__tyro_markers__")
-        and not ConstructorRegistry._has_custom_rules()
-    ):
-        force_primitive = False
-    else:
-        force_primitive = (
-            len(_resolver.unwrap_annotated(field.type, PrimitiveConstructorSpec)[1]) > 0
-        ) or ConstructorRegistry._is_primitive_type(
+    force_primitive = (
+        len(_resolver.unwrap_annotated(field.type, PrimitiveConstructorSpec)[1]) > 0
+    ) or (
+        ConstructorRegistry._has_custom_rules()
+        and ConstructorRegistry._is_primitive_type(
             field.type, field.markers, nondefault_only=True
         )
+    )
 
     if not force_primitive:
         # (1) Handle Unions over callables; these result in subparsers.
@@ -514,6 +503,10 @@ def _validated_aliases(
     return out
 
 
+_struct_free_unions: Dict[Any, bool] = _unsafe_cache.make_cache()
+"""Annotations that we know don't result in any subcommands."""
+
+
 _DEFAULT_SUBCOMMAND_CONFIG = _confstruct._SubcommandConfig(
     "unused",
     description=None,
@@ -521,10 +514,6 @@ _DEFAULT_SUBCOMMAND_CONFIG = _confstruct._SubcommandConfig(
     prefix_name=True,
     constructor_factory=None,
 )
-
-
-_struct_free_unions: Dict[Any, bool] = _unsafe_cache.make_cache()
-"""Annotations that we know don't result in any subcommands."""
 
 
 def _get_subcommand_config(
@@ -655,8 +644,7 @@ class SubparsersSpecification(Record):
             return False
 
         if not found_subcommand_conf and not recursive_contains_struct_type(options):
-            if not ConstructorRegistry._has_custom_rules():
-                _struct_free_unions[union_key] = True
+            _struct_free_unions[union_key] = True
             return None
 
         # Get subcommand configurations from `tyro.conf.subcommand()`.

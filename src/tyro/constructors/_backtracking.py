@@ -2,57 +2,27 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Tuple, Union
+import dataclasses
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from ._primitive_spec import PrimitiveConstructorSpec
 
 
-class LazyValueError(ValueError):
-    """A ValueError with a message that's formatted only when it's needed. Formatting can
-    be slow, and backtracking will discard most errors."""
+@dataclasses.dataclass
+class BacktrackState:
+    """State for backtracking parser."""
 
-    def __init__(self, message: Callable[[], str]) -> None:
-        self._message = message
-        super().__init__()
-
-    @property
-    def args(self) -> tuple[str]:  # type: ignore
-        return (self._message(),)
-
-    def __str__(self) -> str:
-        return self._message()
-
-    def __repr__(self) -> str:
-        return f"ValueError({self._message()!r})"
-
-    def __reduce__(self) -> tuple[Any, ...]:
-        # The message function usually can't be pickled.
-        return (ValueError, self.args)
-
-
-ScalarFns = Union[Callable[[str], Any], Tuple[Callable[[str], Any], ...]]
-
-
-def mark_scalar_fns(
-    instance_from_str: Callable[[list[str]], Any], scalar_fns: ScalarFns
-) -> None:
-    """Annotate an `instance_from_str(args)` function as being equivalent to `fn(args[0])`,
-    or to `(fn0(args[0]), fn1(args[1]), ...)`. This is used for parsing long sequences
-    efficiently.
-
-    We annotate functions and not `PrimitiveConstructorSpec` objects, because the latter
-    can be copied with `dataclasses.replace(spec, instance_from_str=...)`."""
-    instance_from_str.__tyro_scalar_fns__ = scalar_fns  # type: ignore
-
-
-def get_scalar_fns(spec: PrimitiveConstructorSpec[Any]) -> ScalarFns | None:
-    """Get the function(s) attached by `mark_scalar_fns()`."""
-    if spec.choices is not None:
-        return None
-    scalar_fns = getattr(spec.instance_from_str, "__tyro_scalar_fns__", None)
-    expected_nargs = len(scalar_fns) if isinstance(scalar_fns, tuple) else 1
-    return scalar_fns if spec.nargs == expected_nargs else None
+    spec_idx: int
+    arg_idx: int
+    parsed_value: Any | None  # The value parsed at this state, if any.
+    parent: BacktrackState | None  # Link to parent state to reconstruct path.
+    nargs_option_idx: int
+    # `arg_idx` at the start of the current cycle (only meaningful when
+    # `is_repeating`). Used to detect a full cycle of specs that consumed zero
+    # arguments, which would otherwise loop forever (e.g. a repeated zero-width
+    # spec like the empty tuple `Tuple[()]`).
+    cycle_start_arg_idx: int = 0
 
 
 def parse_with_backtracking(
@@ -106,133 +76,138 @@ def parse_with_backtracking(
     if all(isinstance(spec.nargs, int) and spec.nargs > 0 for spec in specs):
         return _parse_fixed(args, specs, is_repeating)
 
-    num_args = len(args)
-    num_specs = len(specs)
-
-    # Valid argument counts for each spec, in the order that they should be attempted.
-    # `None` if any number of arguments is valid.
-    nargs_options_from_spec: list[tuple[int, ...] | None] = []
-    for spec in specs:
-        if spec.nargs == "*":
-            nargs_options_from_spec.append(None)
-        elif isinstance(spec.nargs, int):
-            nargs_options_from_spec.append((spec.nargs,))
-        else:
-            nargs_options_from_spec.append(spec.nargs)
-
-    # We run a depth-first search. Each frame in our stack corresponds to a state:
-    #
-    # - The index of the next spec. This is taken modulo `num_specs`.
-    # - The index of the next argument.
-    # - `arg_idx` at the start of the current cycle (only meaningful when
-    #   `is_repeating`). Used to detect a full cycle of specs that consumed zero
-    #   arguments, which would otherwise loop forever (e.g. a repeated zero-width
-    #   spec like the empty tuple `Tuple[()]`).
-    # - An iterator over argument counts that we haven't attempted yet.
-    #
-    # `values[i]` is the parsed value used to transition from `stack[i]` to
-    # `stack[i + 1]`.
-    #
-    # An explicit stack lets us avoid the recursion limit.
-    stack: list[tuple[int, int, int, Iterator[int]]] = []
-    values: list[Any] = []
-
-    # The outcome of each state is fully determined by this key: the spec, the argument,
-    # and whether any arguments have been consumed in this cycle. If we're seeing a state
-    # for a second time, we already know that we can't succeed from it.
+    # States that we've already explored.
     visited: set[tuple[int, int, bool]] = set()
 
-    # State that we're about to enter.
-    spec_idx = 0
-    arg_idx = 0
-    cycle_start = 0
-    while True:
-        # Check if the state that we're entering is complete or a dead end.
-        is_dead_end = False
-        key: tuple[int, int, bool] | None = None
+    # Use iterative approach with explicit stack to avoid recursion limit.
+    stack: list[BacktrackState] = [BacktrackState(0, 0, None, None, 0, 0)]
+
+    def reconstruct_path(state: BacktrackState) -> list[Any]:
+        """Reconstruct the parsed values from the state chain."""
+        result = []
+        current: BacktrackState | None = state
+        while current is not None:
+            if current.parent is not None:  # Skip the initial state
+                result.append(current.parsed_value)
+            current = current.parent
+        return list(reversed(result))
+
+    while stack:
+        state = stack.pop()
+        spec_idx = state.spec_idx
+        arg_idx = state.arg_idx
+        nargs_option_idx = state.nargs_option_idx
+
+        # Base cases.
+        cycle_start_arg_idx = state.cycle_start_arg_idx
         if is_repeating:
             # For repeating specs, success when all args consumed.
-            if arg_idx == num_args:
+            if arg_idx == len(args):
                 # When repeating multiple specs, ensure we completed full cycles.
-                #
-                # Known limitation: a repeating multi-spec whose *trailing*
-                # spec is zero-width (e.g. `Dict[str, Tuple[()]]`) is
-                # rejected here. Closing the cycle with the empty match
-                # would bypass the zero-progress pruning below, which is
-                # load-bearing for disambiguating unions. Such types are
-                # impractical, so we accept the clean rejection.
-                if spec_idx in (0, num_specs):
-                    return values
-                is_dead_end = True
+                if len(specs) > 1 and spec_idx % len(specs) != 0:
+                    # Known limitation: a repeating multi-spec whose *trailing*
+                    # spec is zero-width (e.g. `Dict[str, Tuple[()]]`) is
+                    # rejected here. Closing the cycle with the empty match
+                    # would bypass the zero-progress pruning below, which is
+                    # load-bearing for disambiguating unions. Such types are
+                    # impractical, so we accept the clean rejection.
+                    continue  # Incomplete cycle, not a valid parse.
+                return reconstruct_path(state)
             # At a cycle boundary, detect a full cycle that consumed zero
             # arguments. Such a path can never consume the remaining args and
             # would loop forever (e.g. a repeated zero-width spec); prune it.
-            elif spec_idx == num_specs:
-                if arg_idx == cycle_start:
-                    is_dead_end = True
-                cycle_start = arg_idx  # A new cycle begins here.
-                spec_idx = 0
-        elif spec_idx == num_specs:
-            # For non-repeating specs, success when all specs processed.
-            if arg_idx == num_args:
-                return values
-            is_dead_end = True
-
-        if not is_dead_end:
-            key = (spec_idx, arg_idx, arg_idx == cycle_start)
-            is_dead_end = key in visited
-
-        if is_dead_end:
-            # Return to the previous state. This must exist; the initial state is never
-            # a dead end unless there are no specs.
-            values.pop()
-            spec_idx, arg_idx, cycle_start, nargs_iter = stack[-1]
+            if spec_idx > 0 and spec_idx % len(specs) == 0:
+                if arg_idx == cycle_start_arg_idx:
+                    continue
+                cycle_start_arg_idx = arg_idx  # A new cycle begins here.
+            spec = specs[spec_idx % len(specs)]
         else:
-            assert key is not None
-            visited.add(key)
-            nargs_options = nargs_options_from_spec[spec_idx]
-            nargs_iter = (
-                # For nargs='*', try all possible lengths from 0 to remaining args.
-                # Try longer matches first to prefer consuming more args.
-                iter(range(num_args - arg_idx, -1, -1))
-                if nargs_options is None
-                else iter(nargs_options)
-            )
-            stack.append((spec_idx, arg_idx, cycle_start, nargs_iter))
-
-        # Find the next transition, popping states that we've exhausted.
-        while True:
+            # For non-repeating specs, success when all specs processed.
+            if spec_idx == len(specs):
+                if arg_idx == len(args):
+                    return reconstruct_path(state)
+                else:
+                    continue
             spec = specs[spec_idx]
-            choices = spec.choices
-            for nargs in nargs_iter:
-                # Extract candidate arguments.
-                next_arg_idx = arg_idx + nargs
-                if next_arg_idx > num_args:
-                    continue
-                candidate_args = args[arg_idx:next_arg_idx]
-                if choices is not None and any(
-                    arg not in choices for arg in candidate_args
-                ):
-                    continue
-
-                # Try to parse this chunk.
-                try:
-                    values.append(spec.instance_from_str(candidate_args))
-                except ValueError:
+            if arg_idx == len(args):
+                # All arguments consumed, but specs remain. A spec that can
+                # match zero arguments (e.g. the empty tuple `Tuple[()]` with
+                # nargs=0) can still complete the parse; otherwise this path is
+                # dead. Positive-nargs specs are pruned naturally below.
+                zero_ok = spec.nargs in ("*", 0) or (
+                    isinstance(spec.nargs, tuple) and 0 in spec.nargs
+                )
+                if not zero_ok:
                     continue
 
-                spec_idx += 1
-                arg_idx = next_arg_idx
-                break
-            else:
-                stack.pop()
-                if len(stack) == 0:
-                    # No valid parse found.
-                    return None
-                values.pop()
-                spec_idx, arg_idx, cycle_start, nargs_iter = stack[-1]
+        # The outcome of a state depends only on the next spec, the next argument, and
+        # whether any arguments have been consumed in this cycle. If we've been here
+        # before, we know that it's a dead end.
+        if nargs_option_idx == 0:
+            key = (spec_idx % len(specs), arg_idx, arg_idx == cycle_start_arg_idx)
+            if key in visited:
                 continue
-            break
+            visited.add(key)
+
+        # Get nargs options for current spec.
+        if spec.nargs == "*":
+            # For nargs='*', try all possible lengths from 0 to remaining args.
+            # Try longer matches first to prefer consuming more args.
+            nargs_options = range(len(args) - arg_idx, -1, -1)
+        else:
+            nargs_options = (spec.nargs,) if isinstance(spec.nargs, int) else spec.nargs
+
+        # Check if we've tried all nargs options for this state.
+        if nargs_option_idx >= len(nargs_options):
+            continue
+
+        # Push state for trying next nargs option.
+        if nargs_option_idx + 1 < len(nargs_options):
+            stack.append(
+                BacktrackState(
+                    spec_idx,
+                    arg_idx,
+                    state.parsed_value,
+                    state.parent,
+                    nargs_option_idx + 1,
+                    state.cycle_start_arg_idx,
+                )
+            )
+
+        # Try current nargs option.
+        nargs_option = nargs_options[nargs_option_idx]
+        if arg_idx + nargs_option > len(args):
+            continue
+
+        # Extract candidate arguments.
+        candidate_args = args[arg_idx : arg_idx + nargs_option]
+        if spec.choices is not None and any(
+            arg not in spec.choices for arg in candidate_args
+        ):
+            continue
+
+        try:
+            # Try to parse this chunk.
+            parsed = spec.instance_from_str(candidate_args)
+            next_spec_idx = spec_idx + 1
+
+            # Push new state to explore this path.
+            stack.append(
+                BacktrackState(
+                    next_spec_idx,
+                    arg_idx + nargs_option,
+                    parsed,
+                    state,
+                    0,
+                    cycle_start_arg_idx,
+                )
+            )
+        except ValueError:
+            # This option didn't work, will try next via the pushed state above.
+            continue
+
+    # No valid parse found.
+    return None
 
 
 def _parse_fixed(
@@ -240,69 +215,20 @@ def _parse_fixed(
     specs: tuple[PrimitiveConstructorSpec[Any], ...],
     is_repeating: bool,
 ) -> list[Any] | None:
-    """Parse arguments when all specs have a fixed, nonzero number of arguments. This
-    runs in linear time."""
-    num_args = len(args)
-    cycle_nargs = sum(spec.nargs for spec in specs)  # type: ignore
-    if is_repeating:
-        if num_args % cycle_nargs != 0:
-            return None
-    elif num_args != cycle_nargs:
+    """Parse arguments when all specs have a fixed, nonzero number of arguments."""
+    cycle_nargs = sum(cast(int, spec.nargs) for spec in specs)
+    if len(args) != cycle_nargs and not (is_repeating and len(args) % cycle_nargs == 0):
         return None
 
-    # Parsing long sequences of scalars is common, and can be vectorized.
-    scalar_fns_from_spec = [get_scalar_fns(spec) for spec in specs]
-    if None not in scalar_fns_from_spec:
-        # We can think of this as parsing a table, where each row is a cycle.
-        columns: list[Iterable[Any]] = []
-        arg_idx = 0
-        try:
-            for scalar_fns in scalar_fns_from_spec:
-                if isinstance(scalar_fns, tuple):
-                    num_fns = len(scalar_fns)
-                    columns.append(
-                        zip(
-                            *[
-                                list(map(fn, args[arg_idx + i :: cycle_nargs]))
-                                for i, fn in enumerate(scalar_fns)
-                            ]
-                        )
-                    )
-                else:
-                    num_fns = 1
-                    assert scalar_fns is not None
-                    columns.append(list(map(scalar_fns, args[arg_idx::cycle_nargs])))
-                arg_idx += num_fns
-        except ValueError:
-            return None
-        if len(columns) == 1:
-            return list(columns[0])
-        return [value for row in zip(*columns) for value in row]
-
-    if is_repeating and len(specs) == 1 and cycle_nargs == 1:
-        (spec,) = specs
-        choices = spec.choices
-        if choices is not None and any(
-            arg not in choices for arg in dict.fromkeys(args)
-        ):
-            return None
-        instance_from_str = spec.instance_from_str
-        try:
-            return [instance_from_str([arg]) for arg in args]
-        except ValueError:
-            return None
-
-    out: list[Any] = []
+    out = []
     arg_idx = 0
-    while arg_idx < num_args:
+    while arg_idx < len(args):
         for spec in specs:
-            nargs = spec.nargs
-            assert isinstance(nargs, int)
-            candidate_args = args[arg_idx : arg_idx + nargs]
-            arg_idx += nargs
-            choices = spec.choices
-            if choices is not None and any(
-                arg not in choices for arg in candidate_args
+            next_arg_idx = arg_idx + cast(int, spec.nargs)
+            candidate_args = args[arg_idx:next_arg_idx]
+            arg_idx = next_arg_idx
+            if spec.choices is not None and any(
+                arg not in spec.choices for arg in candidate_args
             ):
                 return None
             try:

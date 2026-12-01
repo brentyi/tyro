@@ -8,6 +8,7 @@ import inspect
 import itertools
 import re
 import sys
+import weakref
 from typing import (
     Any,
     Callable,
@@ -325,18 +326,14 @@ def _get_attribute_docstrings(source: str) -> Dict[str, str]:
     return out
 
 
-_docstring_from_class: Optional[MutableMapping[type, Dict[str, str]]] = None
+# Cached across calls, but without keeping classes alive.
+_docstring_from_class: MutableMapping[type, Dict[str, str]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def parse_docstring_from_object(cls: type) -> Dict[str, str]:
     """Get field descriptions from the docstring of a class and its attributes."""
-    # Cached across calls, but without keeping classes alive. `weakref` is only imported
-    # when we need helptext.
-    global _docstring_from_class
-    if _docstring_from_class is None:
-        import weakref
-
-        _docstring_from_class = weakref.WeakKeyDictionary()
     out = _docstring_from_class.get(cls)
     if out is None:
         out = _parse_docstring_from_object(cls)
@@ -359,10 +356,6 @@ def _parse_docstring_from_object(cls: type) -> Dict[str, str]:
     return out
 
 
-_NOT_CACHED: Any = object()
-_field_docstring_cache: Dict[Any, Optional[str]] = _unsafe_cache.make_cache()
-
-
 def get_field_docstring(
     cls: Type, field_name: str, markers: Tuple[_markers.Marker, ...]
 ) -> Optional[str]:
@@ -376,18 +369,6 @@ def get_field_docstring(
     if cls.__module__ == "tyro._dummy_wrapper":
         return None
 
-    include_comments = _markers.HelptextFromCommentsOff not in markers
-    key = (cls, field_name, include_comments)
-    out = _field_docstring_cache.get(key, _NOT_CACHED)
-    if out is _NOT_CACHED:
-        out = _get_field_docstring(cls, field_name, include_comments)
-        _field_docstring_cache[key] = out
-    return out
-
-
-def _get_field_docstring(
-    cls: Type, field_name: str, include_comments: bool
-) -> Optional[str]:
     # Try to parse using docstring_parser.
     for cls_search in cls.__mro__:
         if cls_search.__module__ == "builtins":
@@ -402,7 +383,7 @@ def _get_field_docstring(
 
     # If docstring_parser failed, let's try looking for comments.
     # Comments are pre-computed during tokenization for efficiency.
-    if not include_comments:
+    if _markers.HelptextFromCommentsOff in markers:
         return None
     return _get_field_comment(cls, field_name)
 

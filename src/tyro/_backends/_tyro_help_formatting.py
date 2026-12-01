@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import sys
 from typing import TYPE_CHECKING, NoReturn
 
@@ -443,8 +444,6 @@ def format_help(
         if len(usage_args) < 80:
             usage_parts.append(usage_args)
         else:
-            import shlex
-
             prog_parts = shlex.split(prog)
             # Use the first parser spec to determine if this is root.
             is_root = parser_spec.intern_prefix == ""
@@ -671,13 +670,9 @@ def unrecognized_args_error(
                 ):
                     return 0.9
                 else:
-                    matcher = difflib.SequenceMatcher(
+                    return difflib.SequenceMatcher(
                         a=unrecognized_argument, b=option_string
-                    )
-                    # These are fast-to-compute upper bounds.
-                    if matcher.real_quick_ratio() < 0.8 or matcher.quick_ratio() < 0.8:
-                        return 0.0
-                    return matcher.ratio()
+                    ).ratio()
 
             # Arguments with lower scores won't be shown.
             score = max(map(get_score, arg_info.option_strings))
