@@ -518,16 +518,6 @@ _DEFAULT_SUBCOMMAND_CONFIG = _confstruct._SubcommandConfig(
 )
 
 
-def _get_subcommand_config(
-    annotations: Iterable[Any],
-) -> _confstruct._SubcommandConfig | None:
-    """Get the first subcommand config in a sequence of annotations."""
-    for x in annotations:
-        if isinstance(x, _confstruct._SubcommandConfig):
-            return x
-    return None
-
-
 def _get_full_name(typ: Any) -> str:
     """Get a name for a type, for use in warnings."""
     typ = _resolver.unwrap_annotated(typ)
@@ -598,37 +588,48 @@ class SubparsersSpecification(Record):
             return None
 
         # We don't use sets here to retain order of subcommands.
-        options: List[Any] = []
-        configs: List[_confstruct._SubcommandConfig | None] = []
+        options: List[Union[type, Callable]]
+        options = [typ for typ in get_args(typ)]
 
         # Flatten nested unions wrapped in Annotated (e.g.,
         # Annotated[Union[A, B], some_metadata]). We flatten unless the
         # metadata contains a _SubcommandConfig, which signals an
         # intentional hierarchical subparser group.
         # Annotations from the wrapper are propagated to each child.
-        for option in get_args(typ):
-            unwrapped, annotations = _resolver.unwrap_annotated(option, "all")
-            config = _get_subcommand_config(annotations)
-            if config is not None or not is_typing_union(get_origin(unwrapped)):
-                options.append(option)
-                configs.append(config)
-                continue
-            child: Any
-            for child in get_args(unwrapped):
-                if len(annotations) > 0:
-                    child = Annotated[(child,) + annotations]  # type: ignore
-                _, child_annotations = _resolver.unwrap_annotated(child, "all")
-                options.append(child)
-                configs.append(_get_subcommand_config(child_annotations))
+        flattened_options: List[Union[type, Callable]] = []
+        for option in options:
+            unwrapped, found_subcommand_configs = _resolver.unwrap_annotated(
+                option, _confstruct._SubcommandConfig
+            )
+            if len(found_subcommand_configs) == 0 and is_typing_union(
+                get_origin(unwrapped)
+            ):
+                _, all_annotations = _resolver.unwrap_annotated(option, "all")
+                for child in get_args(unwrapped):
+                    if len(all_annotations) > 0:
+                        child = Annotated[(child,) + tuple(all_annotations)]  # type: ignore
+                    flattened_options.append(child)  # type: ignore
+            else:
+                flattened_options.append(option)
+        options = flattened_options
 
         # If specified, swap types using tyro.conf.subcommand(constructor=...).
         found_subcommand_conf = False
-        for i, (option, config) in enumerate(zip(options, configs)):
-            if config is None or config.constructor_factory is None:
-                continue
-            found_subcommand_conf = True
-            _, annotations = _resolver.unwrap_annotated(option, "all")
-            options[i] = Annotated[(config.constructor_factory(), *annotations)]  # type: ignore
+        for i, option in enumerate(options):
+            _, found_subcommand_configs = _resolver.unwrap_annotated(
+                option, _confstruct._SubcommandConfig
+            )
+            if (
+                len(found_subcommand_configs) > 0
+                and found_subcommand_configs[0].constructor_factory is not None
+            ):
+                found_subcommand_conf = True
+                options[i] = Annotated[  # type: ignore
+                    (
+                        found_subcommand_configs[0].constructor_factory(),
+                        *_resolver.unwrap_annotated(option, "all")[1],
+                    )
+                ]
 
         # Exit if we don't contain any struct types.
         def recursive_contains_struct_type(options: list[Any]) -> bool:
@@ -652,23 +653,25 @@ class SubparsersSpecification(Record):
         subcommand_names: list[str] = []
         aliases_from_name: Dict[str, Tuple[str, ...]] = {}
         is_default_subcommand_name: str | None = None
-
         # Filter out suppressed subcommands upfront — they should not
         # participate in default matching or appear in error messages.
-        filtered_options: List[Any] = []
-        subcommand_name_prefix = (
-            "" if _markers.OmitSubcommandPrefixes in field.markers else extern_prefix
-        )
-        for option in options:
-            option_unwrapped, all_annotations = _resolver.unwrap_annotated(
-                option, "all"
-            )
-            if _markers.Suppress in all_annotations:
-                continue
-            filtered_options.append(option)
+        options = [
+            o
+            for o in options
+            if _markers.Suppress not in _resolver.unwrap_annotated(o, "all")[1]
+        ]
 
+        for option in options:
+            option_unwrapped, found_subcommand_configs = _resolver.unwrap_annotated(
+                option, _confstruct._SubcommandConfig
+            )
             subcommand_name = _strings.subparser_name_from_type(
-                subcommand_name_prefix, cast(type, option)
+                (
+                    ""
+                    if _markers.OmitSubcommandPrefixes in field.markers
+                    else extern_prefix
+                ),
+                cast(type, option),
             )
             subcommand_names.append(subcommand_name)
             if subcommand_name in subcommand_type_from_name:
@@ -685,11 +688,6 @@ class SubparsersSpecification(Record):
                     f"Consider using distinct class names or use tyro.conf.subcommand() to specify "
                     f"explicit subcommand names."
                 )
-            found_subcommand_configs = [
-                x
-                for x in all_annotations
-                if isinstance(x, _confstruct._SubcommandConfig)
-            ]
             if len(found_subcommand_configs) != 0:
                 # Explicitly annotated default.
                 assert len(found_subcommand_configs) == 1, (
@@ -707,7 +705,6 @@ class SubparsersSpecification(Record):
                     )
                     is_default_subcommand_name = subcommand_name
             subcommand_type_from_name[subcommand_name] = cast(type, option)
-        options = filtered_options
 
         # If a field default is provided, try to find a matching subcommand name.
         # Note: EXCLUDE_FROM_CALL (from TypedDict total=False or NotRequired[]) is
@@ -805,67 +802,80 @@ class SubparsersSpecification(Record):
             ):
                 subcommand_config = subcommand_config.replace(default=field.default)
 
+            # Strip the subcommand config from the option type.
+            # Relevant: https://github.com/brentyi/tyro/pull/117
+            option_unwrapped, annotations = _resolver.unwrap_annotated(option, "all")
+            annotations = tuple(
+                a
+                for a in annotations
+                if not isinstance(a, _confstruct._SubcommandConfig)
+            )
             # Skip None options when DisallowNone is present.
             # This follows the same pattern as regular field DisallowNone handling.
-            if _markers.DisallowNone in field.markers and _resolver.unwrap_annotated(
-                option
-            ) is type(None):
+            if (
+                option_unwrapped is type(None)
+                and _markers.DisallowNone in field.markers
+            ):
                 continue
 
-            # Create lazy description, for fast help text generation.
+            option_from_name[subcommand_name] = option
+            if len(annotations) == 0:
+                option = option_unwrapped
+            else:
+                option = Annotated[(option_unwrapped,) + annotations]  # type: ignore
+
+            # Create lazy description for fast help text generation.
             # If no explicit description, get it from the callable's docstring.
             def description_factory(
-                description: str | None = subcommand_config.description,
-                option: Any = option,
+                description_captured: str | None = subcommand_config.description,
+                option_captured: Any = option_unwrapped,
             ) -> str:
-                option_unwrapped = _resolver.unwrap_annotated(option)
-                if option_unwrapped is type(None):
-                    description = ""
-                elif description is None:
-                    description = _docstrings.get_callable_description(option_unwrapped)
-                return _strings.remove_single_line_breaks(description)
+                if option_captured is type(None):
+                    return ""
+                return _strings.remove_single_line_breaks(
+                    description_captured
+                    if description_captured is not None
+                    else _docstrings.get_callable_description(option_captured)
+                )
 
             # Create lazy parser: defer expensive parsing until actually needed.
             def parser_factory(
-                option: Any = option,
-                subcommand_config: _confstruct._SubcommandConfig = subcommand_config,
-                subcommand_name: str = subcommand_name,
+                option_captured: Any = option,
+                markers_captured: frozenset[_markers._Marker] = field.markers,
+                subcommand_config_captured: _confstruct._SubcommandConfig = subcommand_config,
+                parent_classes_captured: Set[Any] = parent_classes,
+                intern_prefix_captured: str = intern_prefix,
+                extern_prefix_captured: str = extern_prefix,
+                prog_suffix_captured: str = prog_suffix,
+                subcommand_name_captured: str = subcommand_name,
+                field_markers_captured: frozenset[_markers._Marker] = field.markers,
             ) -> ParserSpecification:
-                # Strip the subcommand config from the option type.
-                # Relevant: https://github.com/brentyi/tyro/pull/117
-                option, annotations = _resolver.unwrap_annotated(option, "all")
-                annotations = tuple(
-                    a
-                    for a in annotations
-                    if not isinstance(a, _confstruct._SubcommandConfig)
-                )
-                if len(annotations) > 0:
-                    option = Annotated[(option,) + annotations]  # type: ignore
-
-                with _fields.FieldDefinition.marker_context(tuple(field.markers)):
+                with _fields.FieldDefinition.marker_context(
+                    tuple(field_markers_captured)
+                ):
                     subparser = ParserSpecification.from_callable_or_type(
-                        option,  # type: ignore
-                        markers=field.markers,
-                        description=subcommand_config.description,
-                        parent_classes=parent_classes,
-                        default_instance=subcommand_config.default,
-                        intern_prefix=intern_prefix,
-                        extern_prefix=extern_prefix,
-                        subcommand_prefix=extern_prefix,
+                        option_captured,  # type: ignore
+                        markers=markers_captured,
+                        description=subcommand_config_captured.description,
+                        parent_classes=parent_classes_captured,
+                        default_instance=subcommand_config_captured.default,
+                        intern_prefix=intern_prefix_captured,
+                        extern_prefix=extern_prefix_captured,
+                        subcommand_prefix=extern_prefix_captured,
                         support_single_arg_types=True,
-                        prog_suffix=subcommand_name
-                        if prog_suffix == ""
-                        else prog_suffix + " " + subcommand_name,
+                        prog_suffix=subcommand_name_captured
+                        if prog_suffix_captured == ""
+                        else prog_suffix_captured + " " + subcommand_name_captured,
                     )
                 # Apply prefix to helptext in nested classes in subparsers.
-                return subparser.replace(
+                subparser = subparser.replace(
                     helptext_from_intern_prefixed_field_name={
-                        _strings.make_field_name([intern_prefix, k]): v
+                        _strings.make_field_name([intern_prefix_captured, k]): v
                         for k, v in subparser.helptext_from_intern_prefixed_field_name.items()
                     },
                 )
+                return subparser
 
-            option_from_name[subcommand_name] = option
             parser_from_name[subcommand_name] = LazyParserSpecification(
                 _description_factory=description_factory,
                 _factory=parser_factory,  # type: ignore
