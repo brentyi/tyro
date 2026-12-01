@@ -22,6 +22,7 @@ from ..constructors._primitive_spec import UnsupportedTypeAnnotationError
 from ._base import ParserBackend
 
 if TYPE_CHECKING:
+    from . import _tyro_help_formatting
     from ._argparse_formatter import TyroArgumentParser
 
 _FLAG_ACTIONS = frozenset(
@@ -213,12 +214,6 @@ class KwargMap:
                     self._value_from_boolean_flag.pop(inv_kwarg_)
         return arg
 
-    def clear(self) -> None:
-        """Remove all arguments."""
-        self._arg_from_kwarg.clear()
-        self._value_from_boolean_flag.clear()
-        self._arg_from_dest.clear()
-
 
 class TyroBackend(ParserBackend):
     """Backend that parses arguments directly from ParserSpecification.
@@ -274,7 +269,7 @@ class TyroBackend(ParserBackend):
 
         def _missing_args_error(
             prog: str,
-            missing_required_args: list[_parsers.ArgWithContext],
+            missing_required_args: list[_tyro_help_formatting.ArgWithContext],
         ) -> NoReturn:
             """Fire the missing-args hook and report the error. Used at both the
             missing-argument sweeps below."""
@@ -292,6 +287,8 @@ class TyroBackend(ParserBackend):
             )
 
         arg_ctx_from_dest: dict[str, _parsers.ArgWithContext] = {}
+
+        cascaded_args: list[_tyro_help_formatting.ArgWithContext] = []
 
         kwarg_map = KwargMap()
         positional_args: deque[_arguments.ArgumentDefinition] = deque()
@@ -394,31 +391,43 @@ class TyroBackend(ParserBackend):
                         subparser_spec
                     )
 
+            local_args: list[_tyro_help_formatting.ArgWithContext] = []
+
             # Register arguments in this parser level.
             for arg_ctx in parser_spec.get_args_including_children():
                 arg = arg_ctx.arg
                 if arg.is_suppressed():
                     continue
 
-                lowered = arg.lowered
-                output_key = arg.get_output_key()
-                arg_ctx_from_dest[output_key] = arg_ctx
+                arg_ctx_from_dest[arg.get_output_key()] = arg_ctx
 
-                mutex_group = arg.field.mutex_group
-                if mutex_group is not None and mutex_group.required:
-                    required_mutex_args.setdefault(mutex_group, []).append(arg)
+                # Record in full arg list. This is used for helptext generation.
+                (
+                    cascaded_args
+                    if CascadeSubcommandArgs in arg.field.markers
+                    else local_args
+                ).append(arg_ctx)
+
+                if arg.field.mutex_group is not None and arg.field.mutex_group.required:
+                    required_mutex_args.setdefault(arg.field.mutex_group, []).append(
+                        arg
+                    )
 
                 # Default value for special action types.
-                if lowered.action == "append":
-                    output[output_key] = []
-                elif lowered.action == "count":
-                    output[lowered.dest] = lowered.default
+                if arg.lowered.action == "append":
+                    output[
+                        arg.lowered.name_or_flags[-1]
+                        if arg.is_positional()
+                        else arg.lowered.dest
+                    ] = []
+                elif arg.lowered.action == "count":
+                    output[arg.lowered.dest] = arg.lowered.default
 
                 # Register argument.
                 if arg.is_positional():
-                    if len(lowered.name_or_flags) != 1:
+                    if len(arg.lowered.name_or_flags) != 1:
                         warnings.warn(
-                            f"Positional argument {lowered.name_or_flags} "
+                            f"Positional argument {arg.lowered.name_or_flags} "
                             "should have exactly one name.",
                             category=UserWarning,
                         )
@@ -763,41 +772,37 @@ class TyroBackend(ParserBackend):
                 kwarg_map.pop(arg)
 
             # Process any missing arguments.
-            #
-            # Optional and missing arguments are popped before recursing into
-            # subparsers, so the child _recurse won't see them as its own missing
-            # args.
-            missing_required_args: list[_parsers.ArgWithContext] = []
-            remaining_args = tuple(positional_args) + tuple(kwarg_map.args())
-            positional_args.clear()
-            kwarg_map.clear()
-            for arg in remaining_args:
-                lowered = arg.lowered
-                is_positional = arg.is_positional()
-                output_key = arg.get_output_key()
+            missing_required_args: list[_tyro_help_formatting.ArgWithContext] = []
+            for arg in tuple(positional_args) + tuple(kwarg_map.args()):
+                if subparser_found and CascadeSubcommandArgs in arg.field.markers:
+                    continue
 
-                if not (subparser_found and CascadeSubcommandArgs in arg.field.markers):
-                    # Optional arguments.
-                    if (
-                        not lowered.required
-                        or lowered.nargs == "?"
-                        or (
-                            # For positional arguments, allow empty sequences.
-                            is_positional and lowered.nargs == "*"
-                        )
-                    ) and lowered.action != "count":
-                        output[output_key] = lowered.default
-                        continue
-                    elif output_key not in output:
-                        missing_required_args.append(arg_ctx_from_dest[output_key])
-                        if not is_positional:
-                            continue
+                # Optional arguments.
+                if (
+                    not arg.lowered.required
+                    or arg.lowered.nargs == "?"
+                    or (
+                        # For positional arguments, allow empty sequences.
+                        arg.is_positional() and arg.lowered.nargs == "*"
+                    )
+                ) and arg.lowered.action != "count":
+                    if arg.is_positional():
+                        positional_args.remove(arg)
+                    else:
+                        kwarg_map.pop(arg)
+                    output[arg.get_output_key()] = arg.lowered.default
+                elif arg.get_output_key() not in output:
+                    missing_required_args.append(
+                        arg_ctx_from_dest[arg.get_output_key()]
+                    )
 
-                # Keep this argument around.
-                if is_positional:
-                    positional_args.append(arg)
-                else:
-                    kwarg_map.push(arg)
+            # Pop missing required args from kwarg_map before recursing
+            # into subparsers, so the child _recurse won't see them as
+            # its own missing args.
+            for arg_ctx in missing_required_args:
+                arg = arg_ctx.arg
+                if not arg.is_positional():
+                    kwarg_map.pop(arg)
 
             # Parse arguments for subparser.
             if subparser_found:
@@ -815,7 +820,7 @@ class TyroBackend(ParserBackend):
 
         # Handle any missing/remaining arguments.
         def _check_for_missing_args() -> None:
-            missing_required_args: list[_parsers.ArgWithContext] = []
+            missing_required_args: list[_tyro_help_formatting.ArgWithContext] = []
             missing_mutex_groups = set(required_mutex_args.keys()) - set(
                 observed_mutex_groups.keys()
             )
@@ -1118,7 +1123,7 @@ class TyroBackend(ParserBackend):
 
         # If present: make sure arguments are in choices.
         if arg.lowered.choices is not None:
-            for value in dict.fromkeys(arg_values):
+            for value in arg_values:
                 if value not in arg.lowered.choices:
                     from .. import _errors
 
