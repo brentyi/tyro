@@ -846,6 +846,17 @@ def resolve_generic_types(
     """If the input is a class: no-op. If it's a generic alias: returns the origin
     class, and a mapping from typevars to concrete types."""
 
+    # Fast path: plain classes without any type parameters.
+    cls: Any = typ.__origin__ if type(typ) is _AnnotatedAlias else typ  # type: ignore
+    if (
+        type(cls) is type
+        and not hasattr(cls, "__parameters__")
+        and not hasattr(cls, "__self__")
+        and not hasattr(cls, "__pydantic_generic_metadata__")
+        and not hasattr(cls, "__tyro_markers__")
+    ):
+        return typ, {}
+
     annotations: Tuple[Any, ...] = ()
     if is_typing_annotated(get_origin(typ)):
         # ^We need this `if` statement for an obscure edge case: when `cls` is a

@@ -9,7 +9,19 @@ import io
 import itertools
 import sys
 import tokenize
-from typing import Callable, Dict, Hashable, List, Optional, Set, Tuple, Type, TypeVar
+import weakref
+from typing import (
+    Callable,
+    Dict,
+    Hashable,
+    List,
+    MutableMapping,
+    Optional,
+    Set,
+    Tuple,
+    Type,
+    TypeVar,
+)
 
 from typing_extensions import get_origin, is_typeddict
 
@@ -264,15 +276,26 @@ def get_class_tokenization_with_field(
     return tokenization
 
 
-@_unsafe_cache.unsafe_cache(1024)
-def parse_docstring_from_object(obj: object) -> Dict[str, str]:
+_docstrings_from_class: MutableMapping[type, Dict[str, str]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def parse_docstring_from_object(obj: type) -> Dict[str, str]:
+    # Cached across calls, but without keeping classes alive.
+    cached = _docstrings_from_class.get(obj)
+    if cached is not None:
+        return cached
+
     import docstring_parser
 
-    return {
+    out = {
         doc.arg_name: doc.description
         for doc in docstring_parser.parse_from_object(obj).params
         if doc.description is not None
     }
+    _docstrings_from_class[obj] = out
+    return out
 
 
 @_unsafe_cache.unsafe_cache(1024)
