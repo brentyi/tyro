@@ -16,7 +16,6 @@ from typing import (
     Any,
     BinaryIO,
     Callable,
-    Container,
     Dict,
     List,
     Literal,
@@ -50,6 +49,7 @@ from . import _unsafe_cache, conf
 from ._record import ValueRecord
 from ._singleton import SubclassableAny, is_missing, is_sentinel
 from ._typing_compat import (
+    hashable_in,
     is_typing_annotated,
     is_typing_classvar,
     is_typing_final,
@@ -385,11 +385,7 @@ def unwrap_annotated(
         typ, "__dict__", ()
     ):
         origin = getattr(typ, "__origin__", None)
-        if (
-            type(typ) is not _AnnotatedAlias
-            and not is_typing_final(origin)
-            and not is_typing_readonly(origin)
-        ):
+        if not is_typing_final(origin) and not is_typing_readonly(origin):
             return typ if search_type is None else (typ, ())
 
     # Unwrap aliases defined using Python 3.12's `type` syntax.
@@ -441,15 +437,6 @@ def unwrap_annotated(
             if search_type == "all" or isinstance(x, search_type)  # type: ignore
         )
     return args[0], targets  # type: ignore
-
-
-def _hashable_in(obj: Any, container: Container[Any]) -> bool:
-    """Returns `obj in container`, or `False` if `obj` isn't hashable. `Annotated[]`
-    types aren't hashable when their metadata isn't."""
-    try:
-        return obj in container
-    except TypeError:
-        return False
 
 
 _is_closed_cache: Dict[Any, bool] = _unsafe_cache.make_cache()
@@ -531,7 +518,7 @@ class TypeParamResolver:
         # Search for cycles.
         if seen is None:
             seen = set()
-        elif _hashable_in(typ, seen):
+        elif hashable_in(typ, seen):
             # Found a cycle. We don't (currently) support recursive types.
             return typ
         else:
@@ -573,7 +560,7 @@ class TypeParamResolver:
 
         # Search for type parameter assignments.
         for type_from_typevar in reversed(TypeParamResolver.param_assignments):
-            if _hashable_in(typ, type_from_typevar):
+            if hashable_in(typ, type_from_typevar):
                 resolved = type_from_typevar[typ]  # type: ignore
                 # The binding may itself be (or contain) another TypeVar, for
                 # example with chained PEP 696 defaults like
@@ -669,7 +656,7 @@ class TypeParamResolver:
                     for type_from_typevar in reversed(
                         TypeParamResolver.param_assignments
                     ):
-                        if _hashable_in(x, type_from_typevar):
+                        if hashable_in(x, type_from_typevar):
                             x = type_from_typevar[x]
                             break
                     new_args_list.append(x)

@@ -512,7 +512,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             typ = Set[str]
 
         return ConstructorRegistry.get_primitive_spec_from_annotation(
-            typ, frozenset(type_info.markers)
+            typ, type_info.markers
         )
 
     @registry.primitive_rule
@@ -566,7 +566,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             contained_type = Any
 
         inner_spec = ConstructorRegistry.get_primitive_spec_from_annotation(
-            contained_type, frozenset(type_info.markers - {_markers.UseAppendAction})
+            contained_type, type_info.markers - {_markers.UseAppendAction}
         )
         if isinstance(inner_spec, UnsupportedTypeAnnotationError):
             return UnsupportedTypeAnnotationError(
@@ -652,7 +652,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         inner_specs: list[PrimitiveConstructorSpec] = []
         for contained_type in types:
             spec = ConstructorRegistry.get_primitive_spec_from_annotation(
-                contained_type, frozenset(type_info.markers)
+                contained_type, type_info.markers
             )
             if isinstance(spec, UnsupportedTypeAnnotationError):
                 return UnsupportedTypeAnnotationError(
@@ -750,10 +750,10 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         else:
             return None
         key_spec = ConstructorRegistry.get_primitive_spec_from_annotation(
-            key_type, frozenset(type_info.markers)
+            key_type, type_info.markers
         )
         val_spec = ConstructorRegistry.get_primitive_spec_from_annotation(
-            val_type, frozenset(type_info.markers - {_markers.UseAppendAction})
+            val_type, type_info.markers - {_markers.UseAppendAction}
         )
         if isinstance(key_spec, UnsupportedTypeAnnotationError):
             return UnsupportedTypeAnnotationError(
@@ -925,7 +925,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                 continue
 
             option_spec = ConstructorRegistry.get_primitive_spec_from_annotation(
-                t, frozenset(type_info.markers)
+                t, type_info.markers
             )
             if isinstance(option_spec, UnsupportedTypeAnnotationError):
                 return UnsupportedTypeAnnotationError(

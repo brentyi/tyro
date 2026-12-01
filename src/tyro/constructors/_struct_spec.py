@@ -425,7 +425,7 @@ def apply_default_struct_rules(registry: ConstructorRegistry) -> None:
 
         contained_primitive_spec = (
             ConstructorRegistry.get_primitive_spec_from_annotation(
-                contained_type, frozenset(info.markers)
+                contained_type, set(info.markers)
             )
         )
         if (
@@ -503,7 +503,7 @@ def apply_default_struct_rules(registry: ConstructorRegistry) -> None:
         primitive_only = True
         for field in field_list:
             spec = ConstructorRegistry.get_primitive_spec_from_annotation(
-                field.type, frozenset(info.markers)
+                field.type, set(info.markers)
             )
             if isinstance(spec, UnsupportedTypeAnnotationError) or spec.nargs == "*":
                 primitive_only = False

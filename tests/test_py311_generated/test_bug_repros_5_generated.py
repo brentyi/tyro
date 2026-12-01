@@ -380,3 +380,19 @@ def test_no_type_check() -> None:
         return x
 
     assert tyro.cli(main, args=["--x", "5"]) == 5
+
+
+def test_class_without_module(backend: str) -> None:
+    if backend == "argparse":
+        pytest.skip("This backend always generates helptext, which isn't supported.")
+
+    class Foo:
+        __module__ = None  # type: ignore
+
+        def __init__(self, a: int = 1) -> None:
+            self.a = a
+
+    def main(x: Foo, y: Foo | None = None) -> Any:
+        return x.a
+
+    assert tyro.cli(main, args=["--x.a", "3"]) == 3

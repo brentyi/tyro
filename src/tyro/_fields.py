@@ -206,7 +206,7 @@ class FieldDefinition(Record):
 
 
 def _is_primitive_only_collection(
-    typ: Any, default_instance: Any, markers: frozenset[Any]
+    typ: Any, default_instance: Any, markers: set[Any]
 ) -> bool:
     """Returns True if `typ` is a subscripted sequence or tuple type that we're certain
     should be treated as a primitive. This mirrors logic in the default struct rules."""
@@ -263,9 +263,11 @@ def _is_struct_type_fast(typ: Any, default_instance: Any) -> bool | None:
         # Note that we care about both dataclasses and subclasses of dataclasses.
         if hasattr(typ_stripped, "__dataclass_fields__"):
             return True
+        # If pathlib isn't imported, the type can't be a pathlib type.
+        pathlib = sys.modules.get("pathlib")
         if (
             isinstance(typ_stripped, enum.EnumMeta)
-            or typ_stripped.__module__.partition(".")[0] == "pathlib"
+            or (pathlib is not None and issubclass(typ_stripped, pathlib.PurePath))
         ) and not issubclass(typ_stripped, tuple):
             return False
         return None
@@ -273,10 +275,10 @@ def _is_struct_type_fast(typ: Any, default_instance: Any) -> bool | None:
     origin = get_origin(typ_stripped)
     if is_typing_union(origin) or is_typing_literal(origin):
         # These are supported by the primitive rules, and ignored by the struct rules.
-        spec = ConstructorRegistry.get_primitive_spec_from_annotation(typ, frozenset())
+        spec = ConstructorRegistry.get_primitive_spec_from_annotation(typ, set())
         return False if isinstance(spec, PrimitiveConstructorSpec) else None
 
-    markers = frozenset(x for x in metadata if isinstance(x, _markers._Marker))
+    markers = {x for x in metadata if isinstance(x, _markers._Marker)}
     if _is_primitive_only_collection(typ_stripped, default_instance, markers):
         return False
     return None
@@ -369,9 +371,7 @@ def field_list_from_type_or_callable(
                     FieldDefinition.from_field_spec(f) for f in spec.fields
                 ]
 
-            is_primitive = ConstructorRegistry._is_primitive_type(
-                type_orig, frozenset()
-            )
+            is_primitive = ConstructorRegistry._is_primitive_type(type_orig, set())
             if is_primitive and support_single_arg_types:
                 with FieldDefinition.marker_context((_markers.Positional,)):
                     return (

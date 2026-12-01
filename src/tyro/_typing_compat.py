@@ -1,6 +1,6 @@
 import types
 import typing
-from typing import Any, Set
+from typing import Any, Container
 
 import typing_extensions
 
@@ -43,57 +43,58 @@ UnpackTypes = {
 }
 
 
-def _is_any_of(obj: Any, types: Set[Any]) -> bool:
+def hashable_in(obj: Any, container: Container[Any]) -> bool:
+    """Returns `obj in container`, or `False` if `obj` isn't hashable. `Annotated[]`
+    types aren't hashable when their metadata isn't."""
     try:
-        return obj in types
+        return obj in container
     except TypeError:
-        # Not hashable. For example: Annotated[] types with unhashable metadata.
         return False
 
 
 def is_typing_literal(obj: Any) -> bool:
-    return _is_any_of(obj, LiteralTypes)
+    return hashable_in(obj, LiteralTypes)
 
 
 def is_typing_union(obj: Any) -> bool:
-    return _is_any_of(obj, UnionTypes)
+    return hashable_in(obj, UnionTypes)
 
 
 def is_typing_final(obj: Any) -> bool:
-    return _is_any_of(obj, FinalTypes)
+    return hashable_in(obj, FinalTypes)
 
 
 def is_typing_readonly(obj: Any) -> bool:
-    return _is_any_of(obj, ReadOnlyTypes)
+    return hashable_in(obj, ReadOnlyTypes)
 
 
 def is_typing_annotated(obj: Any) -> bool:
-    return _is_any_of(obj, AnnotatedTypes)
+    return hashable_in(obj, AnnotatedTypes)
 
 
 def is_typing_generic(obj: Any) -> bool:
-    return _is_any_of(obj, GenericTypes)
+    return hashable_in(obj, GenericTypes)
 
 
 def is_typing_protocol(obj: Any) -> bool:
-    return _is_any_of(obj, ProtocolTypes)
+    return hashable_in(obj, ProtocolTypes)
 
 
 def is_typing_required(obj: Any) -> bool:
-    return _is_any_of(obj, RequiredTypes)
+    return hashable_in(obj, RequiredTypes)
 
 
 def is_typing_notrequired(obj: Any) -> bool:
-    return _is_any_of(obj, NotRequiredTypes)
+    return hashable_in(obj, NotRequiredTypes)
 
 
 def is_typing_classvar(obj: Any) -> bool:
-    return _is_any_of(obj, ClassVarTypes)
+    return hashable_in(obj, ClassVarTypes)
 
 
 def is_typing_typealiastype(obj: Any) -> bool:
-    return _is_any_of(obj, TypeAliasTypes)
+    return hashable_in(obj, TypeAliasTypes)
 
 
 def is_typing_unpack(obj: Any) -> bool:
-    return _is_any_of(obj, UnpackTypes)
+    return hashable_in(obj, UnpackTypes)

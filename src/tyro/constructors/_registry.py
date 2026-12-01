@@ -147,7 +147,7 @@ class ConstructorRegistry:
         """Check if a type is a primitive type."""
         return isinstance(
             cls.get_primitive_spec_from_annotation(
-                type, frozenset(markers), nondefault_only=nondefault_only
+                type, markers, nondefault_only=nondefault_only
             ),
             PrimitiveConstructorSpec,
         )
@@ -170,7 +170,7 @@ class ConstructorRegistry:
     def get_primitive_spec_from_annotation(
         cls,
         annotation: Any,
-        parent_markers: frozenset[Any],
+        parent_markers: AbstractSet[Any],
         nondefault_only: bool = False,
     ) -> PrimitiveConstructorSpec | UnsupportedTypeAnnotationError:
         """Get a constructor specification from a (possibly annotated) type. Results are
@@ -196,7 +196,7 @@ class ConstructorRegistry:
 
         key = (
             _unsafe_cache.type_key(annotation),
-            parent_markers,
+            frozenset(parent_markers),
             nondefault_only,
         )
         out = _primitive_spec_cache.get(key)

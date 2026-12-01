@@ -22,16 +22,16 @@ def clear_cache() -> None:
 class ThreadLocalStack(_thread._local):
     """Stack that isn't shared between threads."""
 
-    def __init__(self, *initial: Any) -> None:
-        self.stack: List[Any] = list(initial)
+    def __init__(self) -> None:
+        self.stack: List[Any] = []
 
 
 _stacks: List[ThreadLocalStack] = []
 
 
-def make_thread_local_stack(*initial: Any) -> ThreadLocalStack:
+def make_thread_local_stack() -> ThreadLocalStack:
     """Make a stack that will be unwound when `tyro.cli()` exits."""
-    out = ThreadLocalStack(*initial)
+    out = ThreadLocalStack()
     _stacks.append(out)
     return out
 
@@ -145,7 +145,9 @@ def unsafe_cache(maxsize: int) -> Callable[[CallableType], CallableType]:
             out = f(*args, **kwargs)
             local_cache[key] = out
             if len(local_cache) > maxsize:
-                local_cache.pop(next(iter(local_cache)), None)
+                # The cache can be cleared by other threads while we iterate.
+                with contextlib.suppress(KeyError, RuntimeError, StopIteration):
+                    local_cache.pop(next(iter(local_cache)))
             return out
 
         return wrapped_f  # type: ignore

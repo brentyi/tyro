@@ -399,7 +399,7 @@ def handle_field(
 
     if not force_primitive:
         # (1) Handle Unions over callables; these result in subparsers.
-        if _markers.Suppress not in field.markers and _is_union(field.type_stripped):
+        if _markers.Suppress not in field.markers:
             subparsers_attempt = SubparsersSpecification.from_field(
                 field,
                 parent_classes=parent_classes,
@@ -465,12 +465,6 @@ def handle_field(
     return arg
 
 
-def _is_union(typ: Any) -> bool:
-    if type(typ) is type:
-        return False
-    return is_typing_union(get_origin(_resolver.unwrap_annotated(typ)))
-
-
 def _validated_aliases(
     aliases_from_name: Dict[str, Tuple[str, ...]],
     parser_from_name: Dict[str, Any],
@@ -505,8 +499,8 @@ def _validated_aliases(
     return out
 
 
-_struct_free_unions: Dict[Any, bool] = _unsafe_cache.make_cache()
-"""Annotations that we know don't result in any subcommands."""
+_struct_free_unions = _unsafe_cache.make_cache()
+"""Annotations that we know don't result in any subcommands, stored as keys."""
 
 
 _DEFAULT_SUBCOMMAND_CONFIG = _confstruct._SubcommandConfig(

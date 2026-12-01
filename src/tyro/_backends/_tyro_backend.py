@@ -1017,30 +1017,7 @@ class TyroBackend(ParserBackend):
                 for group in subparser_frontier.values()
                 for name in group.canonical_from_alias()
             }
-            is_optional_single = arg.lowered.nargs == "?"
             while len(args_deque) > 0:
-                # Fast path for tokens that can't be flags, subcommands, etc. This is
-                # important for long sequences.
-                token = args_deque[0]
-                if (
-                    token[:1] != "-"
-                    and not is_optional_single
-                    and (
-                        token not in subcommand_names
-                        or seen_double_dash
-                        or isinstance(token, _LiteralValue)
-                    )
-                ):
-                    # Reserve values for remaining required positional args.
-                    if (
-                        min_remaining_positional > 0
-                        and len(args_deque) <= min_remaining_positional
-                    ):
-                        break
-                    arg_values.append(str(args_deque.popleft()))
-                    counter += 1
-                    continue
-
                 # A value explicitly attached via `=` is consumed verbatim,
                 # bypassing the `--` and flag-like termination checks below.
                 is_literal = isinstance(args_deque[0], _LiteralValue)
@@ -1059,7 +1036,9 @@ class TyroBackend(ParserBackend):
                 if not seen_double_dash and not is_literal:
                     # Partition on '=' to handle --flag=value syntax.
                     token_key = args_deque[0].partition("=")[0]
-                    if kwarg_map.contains_normalized(token_key):
+                    if token_key.startswith("-") and kwarg_map.contains_normalized(
+                        token_key
+                    ):
                         break
 
                     # A flag-like string terminates variable nargs consumption.
