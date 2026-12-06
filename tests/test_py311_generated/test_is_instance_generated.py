@@ -228,16 +228,16 @@ def test_is_instance_invalid_type() -> None:
 
 @pytest.mark.skipif(sys.version_info < (3, 10), reason="Needs `X | Y` syntax.")
 def test_is_instance_union_type() -> None:
-    assert is_instance(List[eval("int | None")], [None])
-    assert not is_instance(List[eval("int | None")], ["a"])
+    assert is_instance(eval("List[int | None]"), [None])
+    assert not is_instance(eval("List[int | None]"), ["a"])
 
 
 def test_mismatched_default() -> None:
+    default: Any = {"a": "b"}
+
     @dataclasses.dataclass
     class Args:
-        x: Dict[str, int] = dataclasses.field(
-            default_factory=lambda: {"a": "b"}  # type: ignore
-        )
+        x: Dict[str, int] = dataclasses.field(default_factory=lambda: default)
 
     with pytest.warns(UserWarning, match="annotated with type"):
-        assert tyro.cli(Args, args=[]).x == {"a": "b"}  # type: ignore
+        assert tyro.cli(Args, args=[]).x == default
