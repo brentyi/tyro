@@ -1,10 +1,10 @@
 """Utilities and constants for working with strings."""
 
+import _thread
 import contextlib
 import functools
 import re
-import textwrap
-from typing import Iterable, List, Literal, Sequence, Tuple, Type
+from typing import Iterable, List, Literal, Tuple, Type
 
 from typing_extensions import get_args, get_origin
 
@@ -12,27 +12,38 @@ from tyro._typing_compat import is_typing_union
 
 from . import _resolver
 
-DELIMITER: Literal["-", "_"] = "-"
+
+class _DelimiterState(_thread._local):
+    """Delimiter setting, which isn't shared between threads."""
+
+    delimiter: Literal["-", "_"] = "-"
+
+
+_state = _DelimiterState()
 
 
 @contextlib.contextmanager
 def delimiter_context(delimiter: Literal["-", "_"]):
     """Context for setting the delimiter. Determines if `field_a` is populated as
-    `--field-a` or `--field_a`. Not thread-safe."""
-    global DELIMITER
-    delimiter_restore = DELIMITER
-    DELIMITER = delimiter
-    yield
-    DELIMITER = delimiter_restore
+    `--field-a` or `--field_a`."""
+    delimiter_restore = _state.delimiter
+    try:
+        _state.delimiter = delimiter
+        yield
+    finally:
+        _state.delimiter = delimiter_restore
 
 
 def get_delimiter() -> Literal["-", "_"]:
     """Get delimiter used to separate words."""
-    return DELIMITER
+    return _state.delimiter
 
 
 def swap_delimiters(p: str) -> str:
     """Replace hyphens with underscores (or vice versa) except when at the start or end."""
+    if ("_" if get_delimiter() == "-" else "-") not in p:
+        # Nothing to replace.
+        return p
     if get_delimiter() == "-":
         left_stripped = p.lstrip("_")
         right_stripped = left_stripped.rstrip("_")
@@ -57,15 +68,23 @@ def swap_delimiters_in_field_name(field_name: str) -> str:
     return ".".join(swap_delimiters(part) for part in field_name.split("."))
 
 
-def make_field_name(parts: Sequence[str]) -> str:
+def make_field_name(parts: Iterable[str]) -> str:
     """Join parts of a field name together. Used for nesting.
 
     ('parent_1', 'child') => 'parent-1.child'
     ('parents', '1', '_child_node') => 'parents.1._child-node'
     ('parents', '1', 'middle._child_node') => 'parents.1.middle._child-node'
     """
-    out = ".".join(parts)
-    return ".".join(swap_delimiters(part) for part in out.split(".") if len(part) > 0)
+    return _make_field_name(".".join(parts), _state.delimiter)
+
+
+@functools.lru_cache(maxsize=4096)
+def _make_field_name(joined: str, delimiter: str) -> str:
+    # `delimiter` is only used as a cache key.
+    del delimiter
+    return ".".join(
+        swap_delimiters(part) for part in joined.split(".") if len(part) > 0
+    )
 
 
 def make_subparser_dest(name: str) -> str:
@@ -74,6 +93,8 @@ def make_subparser_dest(name: str) -> str:
 
 def dedent(text: str) -> str:
     """Same as textwrap.dedent, but ignores the first line."""
+    import textwrap
+
     first_line, line_break, rest = text.partition("\n")
     if line_break == "":
         return textwrap.dedent(text)

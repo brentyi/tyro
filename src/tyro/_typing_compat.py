@@ -1,6 +1,6 @@
 import types
 import typing
-from typing import Any
+from typing import Any, Container
 
 import typing_extensions
 
@@ -43,49 +43,58 @@ UnpackTypes = {
 }
 
 
+def hashable_in(obj: Any, container: Container[Any]) -> bool:
+    """Returns `obj in container`, or `False` if `obj` isn't hashable. `Annotated[]`
+    types aren't hashable when their metadata isn't."""
+    try:
+        return obj in container
+    except TypeError:
+        return False
+
+
 def is_typing_literal(obj: Any) -> bool:
-    return obj in LiteralTypes
+    return hashable_in(obj, LiteralTypes)
 
 
 def is_typing_union(obj: Any) -> bool:
-    return obj in UnionTypes
+    return hashable_in(obj, UnionTypes)
 
 
 def is_typing_final(obj: Any) -> bool:
-    return obj in FinalTypes
+    return hashable_in(obj, FinalTypes)
 
 
 def is_typing_readonly(obj: Any) -> bool:
-    return obj in ReadOnlyTypes
+    return hashable_in(obj, ReadOnlyTypes)
 
 
 def is_typing_annotated(obj: Any) -> bool:
-    return obj in AnnotatedTypes
+    return hashable_in(obj, AnnotatedTypes)
 
 
 def is_typing_generic(obj: Any) -> bool:
-    return obj in GenericTypes
+    return hashable_in(obj, GenericTypes)
 
 
 def is_typing_protocol(obj: Any) -> bool:
-    return obj in ProtocolTypes
+    return hashable_in(obj, ProtocolTypes)
 
 
 def is_typing_required(obj: Any) -> bool:
-    return obj in RequiredTypes
+    return hashable_in(obj, RequiredTypes)
 
 
 def is_typing_notrequired(obj: Any) -> bool:
-    return obj in NotRequiredTypes
+    return hashable_in(obj, NotRequiredTypes)
 
 
 def is_typing_classvar(obj: Any) -> bool:
-    return obj in ClassVarTypes
+    return hashable_in(obj, ClassVarTypes)
 
 
 def is_typing_typealiastype(obj: Any) -> bool:
-    return obj in TypeAliasTypes
+    return hashable_in(obj, TypeAliasTypes)
 
 
 def is_typing_unpack(obj: Any) -> bool:
-    return obj in UnpackTypes
+    return hashable_in(obj, UnpackTypes)

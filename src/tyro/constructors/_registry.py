@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any, Callable, ClassVar, Union
+from typing import AbstractSet, Any, Callable, ClassVar, Union
 
 from tyro._singleton import is_sentinel
 
 from .. import _fmtlib as fmt
-from .. import _resolver
+from .. import _resolver, _unsafe_cache
 from ._primitive_spec import (
     PrimitiveConstructorSpec,
     PrimitiveTypeInfo,
@@ -60,6 +60,14 @@ def check_default_instances_context():
         _check_default_instances_flag = old_value
 
 
+_primitive_spec_cache = _unsafe_cache.make_cache()
+
+_BUILTIN_TYPES = frozenset({int, str, float, complex, bool, bytes, type(None)})
+_builtin_primitive_specs: dict[
+    Any, PrimitiveConstructorSpec | UnsupportedTypeAnnotationError
+] = {}
+
+
 class ConstructorRegistry:
     """Registry for rules that define how types are constructed from
     command-line arguments.
@@ -108,6 +116,7 @@ class ConstructorRegistry:
     """
 
     _active_registries: ClassVar[list[ConstructorRegistry]] = []
+    _default_rule_counts: ClassVar[tuple[int, int]] = (0, 0)
 
     def __init__(self) -> None:
         self._primitive_rules: list[PrimitiveSpecRule] = []
@@ -133,15 +142,70 @@ class ConstructorRegistry:
 
     @classmethod
     def _is_primitive_type(
-        cls, type: Any, markers: set[Any], nondefault_only: bool = False
+        cls, type: Any, markers: AbstractSet[Any], nondefault_only: bool = False
     ) -> bool:
         """Check if a type is a primitive type."""
         return isinstance(
-            cls.get_primitive_spec(
-                PrimitiveTypeInfo.make(type, markers), nondefault_only=nondefault_only
+            cls.get_primitive_spec_from_annotation(
+                type, markers, nondefault_only=nondefault_only
             ),
             PrimitiveConstructorSpec,
         )
+
+    @classmethod
+    def _has_custom_rules(cls) -> bool:
+        """Returns True if there are any rules besides the default ones."""
+        registries = cls._active_registries
+        return len(registries) > 1 or (
+            # Rules can also be added directly to the default registry.
+            len(registries) == 1
+            and (
+                len(registries[0]._primitive_rules),
+                len(registries[0]._struct_rules),
+            )
+            != cls._default_rule_counts
+        )
+
+    @classmethod
+    def get_primitive_spec_from_annotation(
+        cls,
+        annotation: Any,
+        parent_markers: AbstractSet[Any],
+        nondefault_only: bool = False,
+    ) -> PrimitiveConstructorSpec | UnsupportedTypeAnnotationError:
+        """Get a constructor specification from a (possibly annotated) type. Results are
+        shared between fields with the same annotation."""
+        if cls._has_custom_rules():
+            # Custom rules can be stateful.
+            return cls.get_primitive_spec(
+                PrimitiveTypeInfo.make(annotation, parent_markers), nondefault_only
+            )
+
+        # Specifications for builtins are stateless and don't depend on markers, so they
+        # can even be shared between calls to `tyro.cli()`.
+        if (
+            type(annotation) is type
+            and annotation in _BUILTIN_TYPES
+            and not nondefault_only
+        ):
+            if annotation not in _builtin_primitive_specs:
+                _builtin_primitive_specs[annotation] = cls.get_primitive_spec(
+                    PrimitiveTypeInfo.make(annotation, set())
+                )
+            return _builtin_primitive_specs[annotation]
+
+        key = (
+            _unsafe_cache.type_key(annotation),
+            frozenset(parent_markers),
+            nondefault_only,
+        )
+        out = _primitive_spec_cache.get(key)
+        if out is None:
+            out = cls.get_primitive_spec(
+                PrimitiveTypeInfo.make(annotation, parent_markers), nondefault_only
+            )
+            _primitive_spec_cache[key] = out
+        return out
 
     @classmethod
     def get_primitive_spec(
@@ -232,4 +296,8 @@ class ConstructorRegistry:
             apply_default_primitive_rules(registry)
             apply_default_struct_rules(registry)
 
+            cls._default_rule_counts = (
+                len(registry._primitive_rules),
+                len(registry._struct_rules),
+            )
             cls._active_registries.append(registry)

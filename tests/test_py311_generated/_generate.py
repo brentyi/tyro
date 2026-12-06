@@ -33,7 +33,7 @@ def generate_from_path(test_path: pathlib.Path) -> None:
         # No TypeVar with defaults, safe to replace all typing_extensions.
         content = content.replace("typing_extensions", "typing")
 
-    for typx_only_import in ("Doc", "ReadOnly"):
+    for typx_only_import in ("Doc", "ReadOnly", "TypeAliasType"):
         if typx_only_import not in content:
             continue
         content = content.replace(f"{typx_only_import},", "", 1)

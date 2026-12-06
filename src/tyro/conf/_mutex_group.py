@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from .._record import Record
 
 
-@dataclass(frozen=True, eq=False)
-class _MutexGroupConfig:
+class _MutexGroupConfig(Record):
     required: bool = False
     title: str | None = None
 

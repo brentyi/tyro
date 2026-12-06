@@ -11,18 +11,19 @@ import itertools
 import sys
 import warnings
 from collections import deque
-from dataclasses import dataclass
-from typing import Any, Iterable, Literal, NoReturn, Sequence, cast
+from typing import TYPE_CHECKING, Any, Iterable, Literal, NoReturn, Sequence, cast
 
 from typing_extensions import assert_never
 
 from tyro.conf._markers import CascadeSubcommandArgs
 
-from .. import _arguments, _errors, _parsers, _singleton, _strings, conf
+from .. import _arguments, _parsers, _singleton, _strings, conf
 from ..constructors._primitive_spec import UnsupportedTypeAnnotationError
-from . import _tyro_help_formatting
-from ._argparse_formatter import TyroArgumentParser
 from ._base import ParserBackend
+
+if TYPE_CHECKING:
+    from . import _tyro_help_formatting
+    from ._argparse_formatter import TyroArgumentParser
 
 _FLAG_ACTIONS = frozenset(
     {"store_true", "store_false", "boolean_optional_action", "count"}
@@ -214,7 +215,6 @@ class KwargMap:
         return arg
 
 
-@dataclass
 class TyroBackend(ParserBackend):
     """Backend that parses arguments directly from ParserSpecification.
 
@@ -273,6 +273,8 @@ class TyroBackend(ParserBackend):
         ) -> NoReturn:
             """Fire the missing-args hook and report the error. Used at both the
             missing-argument sweeps below."""
+            from .. import _errors
+
             _errors._fire_and_exit(
                 _errors.MissingArgs(
                     prog=prog,
@@ -318,6 +320,8 @@ class TyroBackend(ParserBackend):
                     arg.field.mutex_group
                 ]
                 if existing_arg is not arg:
+                    from .. import _errors
+
                     _errors._fire_and_exit(
                         _errors.MutexConflict(
                             prog=prog,
@@ -503,6 +507,8 @@ class TyroBackend(ParserBackend):
                     # When compact_help is enabled, -H/--help-verbose shows full help.
                     verbose = arg_value in ("-H", "--help-verbose") or not compact_help
                     if console_outputs:
+                        from . import _tyro_help_formatting
+
                         print(
                             *_tyro_help_formatting.format_help(
                                 prog=local_prog,
@@ -641,11 +647,13 @@ class TyroBackend(ParserBackend):
                             and next_token.lstrip("-")[:1].isalpha()
                         )
                         looks_like_subcommand = any(
-                            next_token in group.parser_from_name
+                            next_token in group.canonical_from_alias()
                             for group in subparser_frontier.values()
                         )
                         if not looks_like_flag and not looks_like_subcommand:
                             unexpected = args_deque.popleft()
+                            from .. import _errors
+
                             _errors._fire_and_exit(
                                 _errors.BadValue(
                                     prog=local_prog,
@@ -744,6 +752,8 @@ class TyroBackend(ParserBackend):
                     selected_name, trigger_flag = implicit_arg_from_subcommand_name[
                         arg_value
                     ]
+                    from .. import _errors
+
                     _errors._fire_and_exit(
                         _errors.SubcommandConflict(
                             prog=local_prog,
@@ -821,6 +831,8 @@ class TyroBackend(ParserBackend):
                 # guaranteed to be in arg_ctx_from_dest: both that map and
                 # required_mutex_args are populated together in the same
                 # registration loop above, after the same is_suppressed() filter.
+                from .. import _errors
+
                 _errors._fire_and_exit(
                     _errors.MissingMutexGroup(
                         prog=prog,
@@ -859,6 +871,9 @@ class TyroBackend(ParserBackend):
         # fuzzy-match ("did you mean") engine, not a static description, so it
         # keeps its dedicated renderer. We fire the hook directly (gated) here.
         if not return_unknown_args and len(unknown_args_and_progs) > 0:
+            from .. import _errors
+            from . import _tyro_help_formatting
+
             if _errors._has_hook():
                 _errors._fire(
                     _errors.UnrecognizedArgs(
@@ -894,6 +909,8 @@ class TyroBackend(ParserBackend):
                     if not subparser_spec.required:
                         continue
                     # No default available and required; this is an error.
+                    from .. import _errors
+
                     _errors._fire_and_exit(
                         _errors.MissingSubcommand(
                             prog=prog,
@@ -980,6 +997,8 @@ class TyroBackend(ParserBackend):
                     and _blocks_value_consumption(args_deque[0], kwarg_map)
                     and not _is_value_token(arg, args_deque[0])
                 ):
+                    from .. import _errors
+
                     _errors._fire_and_exit(
                         _errors.BadValue(
                             prog=prog,
@@ -993,6 +1012,11 @@ class TyroBackend(ParserBackend):
                 arg_values.append(str(args_deque.popleft()))
         elif arg.lowered.nargs in ("*", "+", "?"):
             counter = 0
+            subcommand_names = {
+                name
+                for group in subparser_frontier.values()
+                for name in group.canonical_from_alias()
+            }
             while len(args_deque) > 0:
                 # A value explicitly attached via `=` is consumed verbatim,
                 # bypassing the `--` and flag-like termination checks below.
@@ -1012,7 +1036,9 @@ class TyroBackend(ParserBackend):
                 if not seen_double_dash and not is_literal:
                     # Partition on '=' to handle --flag=value syntax.
                     token_key = args_deque[0].partition("=")[0]
-                    if kwarg_map.contains_normalized(token_key):
+                    if token_key.startswith("-") and kwarg_map.contains_normalized(
+                        token_key
+                    ):
                         break
 
                     # A flag-like string terminates variable nargs consumption.
@@ -1031,10 +1057,7 @@ class TyroBackend(ParserBackend):
                         break
                     # Break if we reach a subparser. This diverges from
                     # argparse's behavior slightly, which has tradeoffs...
-                    if any(
-                        args_deque[0] in group.parser_from_name
-                        for group in subparser_frontier.values()
-                    ):
+                    if args_deque[0] in subcommand_names:
                         # Don't break for nargs="?" to allow one value.
                         # Don't break for nargs="+" if we haven't consumed anything yet.
                         if arg.lowered.nargs not in ("?",) and not (
@@ -1064,6 +1087,8 @@ class TyroBackend(ParserBackend):
             # renderer twin at _errors.py BadValue's variadic branch) as a
             # defensive net in case nargs="+" is reintroduced.
             if arg.lowered.nargs == "+" and counter == 0:  # pragma: no cover
+                from .. import _errors
+
                 _errors._fire_and_exit(
                     _errors.BadValue(
                         prog=prog,
@@ -1079,6 +1104,8 @@ class TyroBackend(ParserBackend):
         if arg.lowered.choices is not None:
             for value in arg_values:
                 if value not in arg.lowered.choices:
+                    from .. import _errors
+
                     _errors._fire_and_exit(
                         _errors.InvalidChoice(
                             prog=prog,

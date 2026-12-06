@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import abc
 import os
-import shutil
 import sys
 from collections import deque
-from typing import Callable, Generic, Literal, TypeVar, final
+from typing import Any, Callable, Generic, Literal, TypeVar, final
 
 from typing_extensions import ParamSpec
 
@@ -56,6 +55,12 @@ _code_from_attribute: dict[AnsiAttribute, str] = {
 }
 
 
+def _get_experimental_options() -> Any:
+    # Importing this at the top of the file would be circular. Import statements are slow
+    # enough to matter here, so we also want to avoid them in functions.
+    return sys.modules["tyro._settings"]._experimental_options
+
+
 # Helper function for checking if UTF-8 box drawing characters should be used.
 def _should_use_utf8_drawing_chars() -> bool:
     """Check if UTF-8 box drawing characters should be used.
@@ -64,11 +69,16 @@ def _should_use_utf8_drawing_chars() -> bool:
     - The experimental utf8_boxes option is enabled.
     - Either stdout encoding is UTF-8 or UTF-8 boxes are forced.
     """
-    from . import _settings
-
-    return _settings._experimental_options["utf8_boxes"] and (
+    return _get_experimental_options()["utf8_boxes"] and (
         sys.stdout.encoding == "utf-8" or _FORCE_UTF8_BOXES
     )
+
+
+def get_terminal_columns() -> int:
+    # We only need this for printing helptext and errors.
+    import shutil
+
+    return shutil.get_terminal_size().columns
 
 
 # Base classes.
@@ -85,9 +95,7 @@ class Element(abc.ABC):
 
     def __repr__(self) -> str:
         return "\n".join(
-            self.render(
-                min(self.max_width(), max(40, shutil.get_terminal_size().columns))
-            )
+            self.render(min(self.max_width(), max(40, get_terminal_columns())))
         )
 
 
@@ -107,6 +115,7 @@ class _Text(Element):
                     segments_aug.append(delimiter)
                 segments_aug.append(segments[i])
             self._segments = tuple(segments_aug)
+        self._length = sum(map(len, self._segments))
 
     @staticmethod
     def get_code(styles: tuple[AnsiAttribute, ...]) -> str:
@@ -117,7 +126,7 @@ class _Text(Element):
         return "\033[0m"
 
     def __len__(self) -> int:
-        return sum(map(len, self._segments))
+        return self._length
 
     def max_width(self) -> int:
         return len(self)
@@ -160,12 +169,21 @@ class _Text(Element):
                     stage2_out.append([])
                     stage2_current_line_counter = 0
 
-                # Append to line one part at a time.
                 parts_deque: deque[str] = deque()
                 parts_deque.extend(
                     part if i == 0 else f" {part}"
                     for i, part in enumerate(line.split(" "))
                 )
+
+                # Fast path: we don't need to wrap.
+                if width is None or len(line) <= width - stage2_current_line_counter:
+                    if len(stage2_out[-1]) == 0:
+                        parts_deque[0] = parts_deque[0].lstrip()
+                    stage2_out[-1].extend([(part, styles) for part in parts_deque])
+                    stage2_current_line_counter += sum(map(len, parts_deque))
+                    continue
+
+                # Append to line one part at a time.
                 while len(parts_deque) > 0:
                     # While we still have parts to process:
                     # - If the part fits on the current line, add it to the current line.
@@ -200,14 +218,17 @@ class _Text(Element):
         stage3_out: list[list[str]] = []
 
         # Check experimental options for ansi_codes setting.
-        from . import _settings
-
-        enable_ansi = _settings._experimental_options["ansi_codes"] and (
+        enable_ansi = _get_experimental_options()["ansi_codes"] and (
             _FORCE_ANSI
             or (sys.stdout.isatty() and os.environ.get("TERM") not in (None, "dumb"))
         )
 
         for stage1_line in stage2_out:
+            if not enable_ansi:
+                line = "".join([part for part, _ in stage1_line])
+                stage3_out.append([line if width is None else line.ljust(width)])
+                continue
+
             active_segment: int | None = None
             need_reset = False
             stage3_out.append([])
@@ -254,7 +275,7 @@ class _Rows(Element):
         self._contents = tuple(_cast_element(x) for x in contents)
 
     def max_width(self) -> int:
-        return max(0, *(x.max_width() for x in self._contents))
+        return max((x.max_width() for x in self._contents), default=0)
 
     def render(self, width: int) -> list[str]:
         out = []

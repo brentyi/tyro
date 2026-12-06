@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import collections.abc
-import copy
+import contextlib
 import dataclasses
 import inspect
+import io
+import itertools
 import sys
 import types
 import warnings
 from typing import (
+    IO,
     Any,
+    BinaryIO,
     Callable,
     Dict,
     List,
@@ -18,6 +22,7 @@ from typing import (
     Optional,
     Sequence,
     Set,
+    TextIO,
     Tuple,
     Type,
     TypeVar,
@@ -35,18 +40,25 @@ from typing_extensions import (
     get_args,
     get_origin,
     get_original_bases,
+    get_protocol_members,
     get_type_hints,
+    is_typeddict,
 )
 
 from . import _unsafe_cache, conf
-from ._singleton import is_missing, is_sentinel
+from ._record import ValueRecord
+from ._singleton import SubclassableAny, is_missing, is_sentinel
 from ._typing_compat import (
+    hashable_in,
     is_typing_annotated,
     is_typing_classvar,
     is_typing_final,
     is_typing_generic,
+    is_typing_literal,
+    is_typing_notrequired,
     is_typing_protocol,
     is_typing_readonly,
+    is_typing_required,
     is_typing_typealiastype,
     is_typing_union,
 )
@@ -65,8 +77,7 @@ Y` syntax is used for unions."""
 TypeOrCallable = TypeVar("TypeOrCallable", Type[Any], Callable)
 
 
-@dataclasses.dataclass(frozen=True)
-class TyroTypeAliasBreadCrumb:
+class TyroTypeAliasBreadCrumb(ValueRecord):
     """A breadcrumb we can leave behind to track names of type aliases and
     `NewType` types. We can use type alias names to auto-populate
     subcommands."""
@@ -91,33 +102,30 @@ def is_dataclass(cls: Union[Type, Callable]) -> bool:
     return dataclasses.is_dataclass(unwrap_origin_strip_extras(cls))  # type: ignore
 
 
-# @_unsafe_cache.unsafe_cache(maxsize=1024)
-def resolved_fields(cls: Type) -> List[dataclasses.Field]:
+def resolved_fields(cls: Type) -> List[Tuple[dataclasses.Field, Any]]:
     """Similar to dataclasses.fields(), but includes dataclasses.InitVar types and
-    resolves forward references."""
+    resolves forward references. Returns a list of (field, resolved type) tuples."""
 
     assert dataclasses.is_dataclass(cls)
-    fields = []
+    fields: List[Tuple[dataclasses.Field, Any]] = []
     annotations = get_type_hints_resolve_type_params(
         cast(Callable, cls), include_extras=True
     )
     for field in getattr(cls, "__dataclass_fields__").values():
-        # Avoid mutating original field.
-        field = copy.copy(field)
-
         # Resolve forward references.
-        field.type = annotations[field.name]
+        typ = annotations[field.name]
 
-        # Skip ClassVars. We check both the origin (for ClassVar[T]) and the
-        # type itself (for bare ClassVar without a type parameter).
-        if is_typing_classvar(get_origin(field.type)) or is_typing_classvar(field.type):
-            continue
+        if type(typ) is not type:
+            # Skip ClassVars. We check both the origin (for ClassVar[T]) and the
+            # type itself (for bare ClassVar without a type parameter).
+            if is_typing_classvar(get_origin(typ)) or is_typing_classvar(typ):
+                continue
 
-        # Unwrap InitVar types.
-        if isinstance(field.type, dataclasses.InitVar):
-            field.type = field.type.type
+            # Unwrap InitVar types.
+            if isinstance(typ, dataclasses.InitVar):
+                typ = typ.type
 
-        fields.append(field)
+        fields.append((field, typ))
 
     return fields
 
@@ -133,12 +141,32 @@ def is_namedtuple(cls: Type) -> bool:
 
 TypeOrCallableOrNone = TypeVar("TypeOrCallableOrNone", Callable, Type[Any], None)
 
+GenericAlias = getattr(types, "GenericAlias", None)
+_LiteralAlias: Any = type(Literal[1])
+if _LiteralAlias is type(List[int]):  # Python 3.8.
+    _LiteralAlias = object()
+_AnnotatedAlias = type(Annotated[int, None])
+_STANDARD_ALIAS_TYPES: Set[Any] = {
+    type(x)
+    for x in (
+        List[int],
+        Tuple[int, ...],
+        Union[int, str],
+        Callable[[int], int],
+        Literal[1],
+        Annotated[int, None],
+    )
+}
+"""Types of annotations that are never a `NewType` or `TypeAliasType`."""
+if sys.version_info >= (3, 10):
+    _STANDARD_ALIAS_TYPES.add(UnionType)
+
 
 def resolve_newtype_and_aliases(
     typ: TypeOrCallableOrNone,
 ) -> TypeOrCallableOrNone:
-    # Fast path for plain types.
-    if type(typ) is type:
+    # Fast path for plain types and standard type aliases.
+    if type(typ) is type or type(typ) in _STANDARD_ALIAS_TYPES:
         return typ
 
     # Handle type aliases, eg via the `type` statement in Python 3.12.
@@ -168,7 +196,6 @@ def resolve_newtype_and_aliases(
     return cast(TypeOrCallableOrNone, typ)
 
 
-@_unsafe_cache.unsafe_cache(maxsize=1024)
 def narrow_subtypes(
     typ: TypeOrCallable,
     default_instance: Any,
@@ -240,6 +267,10 @@ def narrow_collection_types(
 
     # Can't narrow if we don't have a default value!
     if is_missing(default_instance):
+        return typ
+
+    # Fast path: we only narrow container types.
+    if type(typ) is type and typ not in (list, set, tuple):
         return typ
 
     # We'll recursively narrow contained types too!
@@ -329,13 +360,33 @@ def unwrap_annotated(
     # Fast path for plain types.
     # Note: isinstance(typ, type) filters out Annotated types automatically,
     # since Annotated[X] returns a typing._AnnotatedAlias, not a type.
-    if isinstance(typ, type):
+    if isinstance(typ, type):  # Includes list[int], etc for Python<=3.10.
         # When search_type is None, we don't care about __tyro_markers__, so
         # we can return immediately for all plain types.
         if search_type is None:
             return typ
         elif not hasattr(typ, "__tyro_markers__"):
             return typ, ()
+
+    # Fast path for Annotated types.
+    if type(typ) is _AnnotatedAlias and "__tyro_markers__" not in typ.__dict__:
+        origin: Any = typ.__origin__  # type: ignore
+        if search_type is None:
+            return origin
+        metadata: Tuple[Any, ...] = typ.__metadata__  # type: ignore
+        if hasattr(origin, "__tyro_markers__"):
+            metadata = metadata + tuple(origin.__tyro_markers__)
+        if search_type == "all":
+            return origin, metadata
+        return origin, tuple([x for x in metadata if isinstance(x, search_type)])  # type: ignore
+
+    # Fast path for other standard types, like unions.
+    if type(typ) in _STANDARD_ALIAS_TYPES and "__tyro_markers__" not in getattr(
+        typ, "__dict__", ()
+    ):
+        origin = getattr(typ, "__origin__", None)
+        if not is_typing_final(origin) and not is_typing_readonly(origin):
+            return typ if search_type is None else (typ, ())
 
     # Unwrap aliases defined using Python 3.12's `type` syntax.
     typ = resolve_newtype_and_aliases(typ)
@@ -388,8 +439,63 @@ def unwrap_annotated(
     return args[0], targets  # type: ignore
 
 
+_is_closed_cache: Dict[Any, bool] = _unsafe_cache.make_cache()
+"""Maps type annotations, by identity, to whether they're unaffected by resolution."""
+
+
+def _has_constructor_config(metadata: Tuple[Any, ...]) -> bool:
+    return any(
+        isinstance(x, (conf._confstruct._ArgConfig, conf._confstruct._SubcommandConfig))
+        and x.constructor_factory is not None
+        for x in metadata
+    )
+
+
+def is_closed(typ: Any) -> bool:
+    """Conservative check for whether an annotation is unaffected by resolution, in any
+    context. This means that it's free of type parameters, aliases, and custom
+    constructors."""
+    cls = type(typ)
+    if cls is type or (isinstance(typ, type) and not hasattr(typ, "__args__")):
+        return not hasattr(typ, "__tyro_markers__")
+
+    key = _unsafe_cache.id_key(typ)
+    out = _is_closed_cache.get(key)
+    if out is not None:
+        return out
+
+    if cls is _LiteralAlias:
+        out = True
+    elif cls is _AnnotatedAlias:
+        out = (
+            is_closed(typ.__origin__)
+            and "__tyro_markers__" not in typ.__dict__
+            and not _has_constructor_config(typ.__metadata__)
+        )
+    elif cls is GenericAlias:
+        out = isinstance(typ.__origin__, type) and all(map(is_closed, typ.__args__))
+    elif cls in _STANDARD_ALIAS_TYPES:
+        out = all(map(is_closed, typ.__args__))
+    elif cls is types.FunctionType:
+        out = not hasattr(typ, "__supertype__") and not hasattr(typ, "__tyro_markers__")
+    else:
+        out = typ is Any or typ is Ellipsis
+
+    _is_closed_cache[key] = out
+    return out
+
+
+class _ParamAssignments:
+    """Descriptor for accessing the type parameter assignments of the current thread."""
+
+    _local = _unsafe_cache.make_thread_local_stack()
+
+    def __get__(self, *_: Any) -> List[Dict[TypeVar, Type[Any]]]:
+        return self._local.stack
+
+
 class TypeParamResolver:
-    param_assignments: List[Dict[TypeVar, Type[Any]]] = []
+    param_assignments = _ParamAssignments()
 
     @classmethod
     def get_assignment_context(cls, typ: TypeOrCallable) -> TypeParamAssignmentContext:
@@ -405,14 +511,19 @@ class TypeParamResolver:
     ) -> TypeOrCallable:
         """Apply type parameter assignments based on the current context."""
 
+        if not ignore_confstruct and is_closed(typ):
+            return typ
+
         # Search for cycles.
         if seen is None:
             seen = set()
-        elif seen is not None and typ in seen:
+        elif hashable_in(typ, seen):
             # Found a cycle. We don't (currently) support recursive types.
             return typ
         else:
-            seen.add(typ)
+            # Annotated[] types can have unhashable metadata.
+            with contextlib.suppress(TypeError):
+                seen.add(typ)
 
         # Resolve types recursively.
         return TypeParamResolver._resolve_type_params(
@@ -430,7 +541,6 @@ class TypeParamResolver:
         if not ignore_confstruct:
             typ = swap_type_using_confstruct(typ)
         typ = resolve_newtype_and_aliases(typ)
-        GenericAlias = getattr(types, "GenericAlias", None)
         if GenericAlias is not None and isinstance(typ, GenericAlias):
             type_params = getattr(typ, "__type_params__", ())
             # The __len__ check is for a bug in Python 3.12.0:
@@ -449,7 +559,7 @@ class TypeParamResolver:
 
         # Search for type parameter assignments.
         for type_from_typevar in reversed(TypeParamResolver.param_assignments):
-            if typ in type_from_typevar:
+            if hashable_in(typ, type_from_typevar):
                 resolved = type_from_typevar[typ]  # type: ignore
                 # The binding may itself be (or contain) another TypeVar, for
                 # example with chained PEP 696 defaults like
@@ -545,7 +655,7 @@ class TypeParamResolver:
                     for type_from_typevar in reversed(
                         TypeParamResolver.param_assignments
                     ):
-                        if x in type_from_typevar:
+                        if hashable_in(x, type_from_typevar):
                             x = type_from_typevar[x]
                             break
                     new_args_list.append(x)
@@ -657,7 +767,6 @@ class TypeParamAssignmentContext:
             TypeParamResolver.param_assignments.pop()
 
 
-@_unsafe_cache.unsafe_cache(maxsize=1024)
 def expand_union_types(typ: TypeOrCallable, default_instance: Any) -> TypeOrCallable:
     """Expand union types if necessary.
 
@@ -736,6 +845,17 @@ def resolve_generic_types(
     """If the input is a class: no-op. If it's a generic alias: returns the origin
     class, and a mapping from typevars to concrete types."""
 
+    # Fast path: plain classes without any type parameters.
+    cls: Any = typ.__origin__ if type(typ) is _AnnotatedAlias else typ  # type: ignore
+    if (
+        type(cls) is type
+        and not hasattr(cls, "__parameters__")
+        and not hasattr(cls, "__self__")
+        and not hasattr(cls, "__pydantic_generic_metadata__")
+        and not hasattr(cls, "__tyro_markers__")
+    ):
+        return typ, {}
+
     annotations: Tuple[Any, ...] = ()
     if is_typing_annotated(get_origin(typ)):
         # ^We need this `if` statement for an obscure edge case: when `cls` is a
@@ -794,11 +914,29 @@ def resolve_generic_types(
         )
 
 
+_type_hints_cache = _unsafe_cache.make_cache()
+
+
 def get_type_hints_resolve_type_params(
     obj: Callable[..., Any],
     include_extras: bool = False,
 ) -> Dict[str, Any]:
     """Variant of `typing.get_type_hints()` that resolves type parameters."""
+    # The output depends only on `obj` if there are no type parameters in scope.
+    if len(TypeParamResolver.param_assignments) == 0:
+        key = (_unsafe_cache.type_key(obj), include_extras)
+        out = _type_hints_cache.get(key)
+        if out is None:
+            out = _get_type_hints_resolve_type_params(obj, include_extras)
+            _type_hints_cache[key] = out
+        return dict(out)
+    return _get_type_hints_resolve_type_params(obj, include_extras)
+
+
+def _get_type_hints_resolve_type_params(
+    obj: Callable[..., Any],
+    include_extras: bool,
+) -> Dict[str, Any]:
     if not inspect.isclass(obj):
         if inspect.ismethod(obj):
             bound_instance = getattr(obj, "__self__")
@@ -1031,14 +1169,208 @@ def _get_type_hints_backported_syntax(
         raise e
 
 
+def _check_type(typ: Any, value: Any) -> bool:
+    """Check if a value matches a type annotation. To keep runtimes constant, only the
+    first element of variable-length collections is checked."""
+    # Fast path: exact matches. Named tuples have fields that still need to be checked.
+    if type(typ) is type and type(value) is typ and not issubclass(typ, tuple):
+        return True
+
+    if is_typing_typealiastype(type(typ)):
+        typ = typ.__value__  # type: ignore
+    if typ is Any or SubclassableAny in type(value).__bases__:
+        return True
+
+    origin = get_origin(typ)
+    args = get_args(typ)
+    if origin is None:
+        origin = typ
+    if is_typing_annotated(origin):
+        return _check_type(args[0], value)
+    if is_typing_union(origin):
+        return any(_check_type(arg, value) for arg in args)
+    if not isinstance(origin, type):
+        if is_typing_literal(origin):
+            return any(
+                _check_type(arg, value)
+                if is_typing_literal(get_origin(arg))
+                else type(arg) is type(value) and arg == value
+                for arg in args
+            )
+        if origin is None:
+            return value is None
+        if isinstance(origin, TypeVar):
+            if origin.__bound__ is not None:
+                return _check_type(origin.__bound__, value)
+            constraints = origin.__constraints__
+            return len(constraints) == 0 or any(
+                _check_type(c, value) for c in constraints
+            )
+        if hasattr(origin, "__supertype__"):
+            return _check_type(origin.__supertype__, value)
+        # Forward references, parameter specifications, etc.
+        return True
+
+    # Numeric tower, bytes-like types.
+    if origin is float:
+        return isinstance(value, (float, int))
+    if origin is complex:
+        return isinstance(value, (complex, float, int))
+    if origin is bytes:
+        return isinstance(value, (bytes, bytearray, memoryview))
+
+    # File types. These are never base classes of concrete files.
+    if origin is TextIO or (origin is IO and args == (str,)):
+        return isinstance(value, io.TextIOBase)
+    if origin is BinaryIO or (origin is IO and args == (bytes,)):
+        return isinstance(value, (io.RawIOBase, io.BufferedIOBase))
+    if origin is IO:
+        return isinstance(value, io.IOBase)
+
+    # Structured types.
+    if is_typeddict(origin):
+        return _check_typeddict(origin, value)
+    if getattr(origin, "_is_protocol", False):
+        return _check_protocol(origin, value)
+    if issubclass(origin, tuple) and origin is not tuple:
+        return isinstance(value, origin) and all(
+            # NamedTuple annotations can be strings.
+            isinstance(annotation, str) or _check_type(annotation, getattr(value, name))
+            for name, annotation in getattr(origin, "__annotations__", {}).items()
+        )
+
+    # Callables and classes.
+    if origin is collections.abc.Callable:
+        return callable(value) and (
+            len(args) == 0
+            or not isinstance(args[0], (list, tuple))
+            or _accepts_positional_args(value, len(args[0]))
+        )
+    if origin is type:
+        return _check_class(args[0] if len(args) > 0 else Any, value)
+
+    # Collections.
+    if origin is set:
+        origin = collections.abc.Set
+    if not isinstance(value, origin):
+        return False
+    if origin is tuple:
+        if len(args) == 2 and args[1] is Ellipsis:
+            args = args[:1]
+        else:
+            if args == ((),):  # `Tuple[()]` in older versions of Python.
+                args = ()
+            # A bare `tuple` can contain anything.
+            return typ in (tuple, Tuple) or (
+                len(args) == len(value) and all(map(_check_type, args, value))
+            )
+    if len(args) == 2 and origin in _MAPPING_TYPES:
+        return all(
+            _check_type(args[0], k) and _check_type(args[1], v)
+            for k, v in itertools.islice(value.items(), 1)
+        )
+    if len(args) == 1 and origin in _COLLECTION_TYPES:
+        return all(_check_type(args[0], v) for v in itertools.islice(value, 1))
+    return True
+
+
+_MAPPING_TYPES = (dict, collections.abc.Mapping, collections.abc.MutableMapping)
+_COLLECTION_TYPES = (
+    tuple,
+    list,
+    frozenset,
+    collections.abc.Set,
+    collections.abc.Sequence,
+)
+
+
+def _check_typeddict(typ: Any, value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    try:
+        hints = _get_type_hints_backported_syntax(typ, include_extras=True)
+    except NameError:
+        hints = dict.fromkeys(typ.__annotations__, Any)
+
+    required_keys = set(typ.__required_keys__)
+    for key, hint in hints.items():
+        # `__required_keys__` can be wrong when annotations are strings.
+        while True:
+            origin = get_origin(hint)
+            if is_typing_required(origin):
+                required_keys.add(key)
+            elif is_typing_notrequired(origin):
+                required_keys.discard(key)
+            elif not is_typing_readonly(origin):
+                break
+            hint = get_args(hint)[0]
+        if key in value and not _check_type(hint, value[key]):
+            return False
+    return required_keys <= value.keys() <= hints.keys()
+
+
+def _check_protocol(typ: Any, value: Any) -> bool:
+    """Check that a value has all of the members of a protocol. We don't check if the
+    signatures of methods are compatible."""
+    hints = get_type_hints(typ)
+    for name in get_protocol_members(typ):
+        if (
+            name in hints
+            and isinstance(value, type)
+            and not is_typing_classvar(get_origin(hints[name]))
+        ):
+            # Classes aren't expected to have instance attributes.
+            continue
+        if not hasattr(value, name):
+            return False
+        member = getattr(value, name)
+        if name in hints:
+            if not _check_type(hints[name], member):
+                return False
+        elif callable(getattr(typ, name)) and not callable(member):
+            return False
+    return True
+
+
+def _check_class(typ: Any, value: Any) -> bool:
+    """Check if a value matches `type[typ]`."""
+    cls = get_origin(value) or value
+    if not isinstance(cls, type):
+        return False
+    if isinstance(typ, TypeVar):
+        typ = typ.__bound__ or Union[typ.__constraints__ or (Any,)]
+    if typ is Any:
+        return True
+    if is_typing_union(get_origin(typ)):
+        return any(_check_class(arg, value) for arg in get_args(typ))
+    if getattr(typ, "_is_protocol", False):
+        return _check_protocol(typ, value)
+    return issubclass(cls, get_origin(typ) or typ)
+
+
+def _accepts_positional_args(func: Callable, num_args: int) -> bool:
+    try:
+        signature = inspect.signature(func)
+    except (TypeError, ValueError):
+        # Some builtins don't have signatures.
+        return True
+    try:
+        signature.bind(*range(num_args))
+    except TypeError:
+        return False
+    return True
+
+
 def is_instance(typ: Any, value: Any) -> bool:
-    """Typeguard-based alternative for `isinstance()`."""
+    """Alternative for `isinstance()` that supports type annotations."""
 
     # Fast path: plain types.
     if type(typ) is type:
+        if type(value) is typ:
+            return True
         return isinstance_with_fuzzy_numeric_tower(value, typ) is not False
 
-    # Fast path: Handle Union types without importing typeguard.
+    # Handle Union types.
     # This is common for subcommands: Union[Annotated[Config, ...], Annotated[Config, ...], ...]
     origin = get_origin(typ)
     if origin is Union:
@@ -1046,23 +1378,18 @@ def is_instance(typ: Any, value: Any) -> bool:
         # Recursively check each union member.
         return any(is_instance(arg, value) for arg in args)
 
-    # Fast path: Handle Annotated types by unwrapping to the base type.
+    # Handle Annotated types by unwrapping to the base type.
     if origin is Annotated:
         args = get_args(typ)
         if args:
             return is_instance(args[0], value)
 
-    # Fast path: Handle Literal types.
+    # Handle Literal types.
     if origin is Literal:
         args = get_args(typ)
         return value in args
 
-    # Slow path: For complex types, fall back to typeguard.
-    # Import is lazy to avoid overhead when not needed.
-    import typeguard
-
     try:
-        typeguard.check_type(value, typ)
-        return True
-    except (typeguard.TypeCheckError, TypeError):
+        return _check_type(typ, value)
+    except TypeError:
         return False

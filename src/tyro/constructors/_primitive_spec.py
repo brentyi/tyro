@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import collections
 import collections.abc
+import contextlib
 import dataclasses
 import datetime
 import enum
 import inspect
 import itertools
-import json
 import os
-import pathlib
 import re
 import sys
 from typing import (
+    AbstractSet,
     Any,
     Callable,
     Dict,
@@ -49,7 +49,7 @@ class UnsupportedTypeAnnotationError(Exception):
         super().__init__()
 
 
-_TIMEDELTA_ISO8601 = re.compile(
+_TIMEDELTA_ISO8601 = (
     r"^(?P<sign>[-+])?P"
     r"(?:(?P<weeks>\d+(?:\.\d+)?)W)?"
     r"(?:(?P<days>\d+(?:\.\d+)?)D)?"
@@ -71,7 +71,7 @@ def _parse_timedelta(s: str) -> datetime.timedelta:
     except OverflowError:
         raise ValueError(f"Invalid timedelta {s!r}: value out of range.")
 
-    match = _TIMEDELTA_ISO8601.match(s)
+    match = re.match(_TIMEDELTA_ISO8601, s)
     if match is None:
         raise ValueError(
             f"Invalid timedelta {s!r}: expected an ISO 8601 duration "
@@ -142,8 +142,8 @@ class PrimitiveTypeInfo:
     @staticmethod
     def make(
         raw_annotation: Type | Callable,
-        parent_markers: set[_markers.Marker],
-        exclude_markers: set[_markers.Marker] | None = None,
+        parent_markers: AbstractSet[_markers.Marker],
+        exclude_markers: AbstractSet[_markers.Marker] | None = None,
     ) -> PrimitiveTypeInfo:
         _, primitive_specs = _resolver.unwrap_annotated(
             raw_annotation, search_type=PrimitiveConstructorSpec
@@ -153,9 +153,9 @@ class PrimitiveTypeInfo:
         typ, extra_markers = _resolver.unwrap_annotated(
             raw_annotation, search_type=_markers._Marker
         )
-        markers = parent_markers | set(extra_markers)
+        markers = set(parent_markers).union(extra_markers)
         if exclude_markers is not None:
-            markers = markers - exclude_markers
+            markers -= exclude_markers
         return PrimitiveTypeInfo(
             type=cast(Type, typ),
             type_origin=get_origin(typ),
@@ -269,12 +269,24 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
     # syntax (the constructor= argument in tyro.conf.arg), but there is code
     # that lives in the wild that relies on the behavior so we'll do our best
     # not to break it.
-    vanilla_types = (int, str, float, complex, bytes, bytearray, json.loads)
+    vanilla_types = (int, str, float, complex, bytes, bytearray)
 
     @registry.primitive_rule
     def basics_rule(type_info: PrimitiveTypeInfo) -> PrimitiveConstructorSpec | None:
-        if type_info.type not in vanilla_types:
+        if type_info.type not in vanilla_types and not (
+            # Avoid importing `json` if the user hasn't.
+            "json" in sys.modules and type_info.type is sys.modules["json"].loads
+        ):
             return None
+
+        def str_from_instance(instance: Any) -> list[str]:
+            # Use the string that would be passed into the commandline, when the
+            # input is something that we'd be able to parse.
+            if isinstance(instance, (bytes, bytearray)):
+                with contextlib.suppress(UnicodeDecodeError):
+                    return [instance.decode("ascii")]
+            return [str(instance)]
+
         return PrimitiveConstructorSpec(
             nargs=1,
             metavar=type_info.type.__name__.upper(),
@@ -290,7 +302,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             is_instance=lambda x: _resolver.isinstance_with_fuzzy_numeric_tower(
                 x, type_info.type
             ),
-            str_from_instance=lambda instance: [str(instance)],
+            str_from_instance=str_from_instance,
         )
 
     if "torch" in sys.modules.keys():
@@ -338,17 +350,23 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
 
     @registry.primitive_rule
     def path_rule(type_info: PrimitiveTypeInfo) -> PrimitiveConstructorSpec | None:
-        try:
-            if not (
-                type_info.type in (os.PathLike, pathlib.Path)
-                or issubclass(type_info.type, pathlib.PurePath)
-            ):
+        if type_info.type is not os.PathLike:
+            # If pathlib isn't imported, the type can't be a pathlib type.
+            if "pathlib" not in sys.modules or not isinstance(type_info.type, type):
                 return None
-        except TypeError:
-            # `issubclass()` failed.
-            return None
+
+            import pathlib
+
+            try:
+                if not issubclass(type_info.type, pathlib.PurePath):
+                    return None
+            except TypeError:
+                # `issubclass()` failed, for example for `list[int]` when Python<3.11.
+                return None
 
         def path_from_str(args: List[str]) -> Any:
+            import pathlib
+
             typ = type_info.type
             # Pure path types (PurePath/PurePosixPath/PureWindowsPath) are
             # instantiable on any OS and preserve their flavour, so honor the
@@ -493,11 +511,8 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         elif typ in (set, Set):
             typ = Set[str]
 
-        return ConstructorRegistry.get_primitive_spec(
-            PrimitiveTypeInfo.make(
-                typ,
-                parent_markers=type_info.markers,
-            )
+        return ConstructorRegistry.get_primitive_spec_from_annotation(
+            typ, type_info.markers
         )
 
     @registry.primitive_rule
@@ -531,6 +546,15 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         elif container_type is collections.abc.MutableSet:
             container_type = set
 
+        # Instances of abstract types can be different from the type that we construct.
+        instance_type: Any = (
+            (list, tuple)
+            if type_info.type_origin is collections.abc.Sequence
+            else (frozenset, set)
+            if type_info.type_origin is collections.abc.Set
+            else container_type
+        )
+
         args = get_args(type_info.type)
         if container_type is tuple:
             assert len(args) == 2
@@ -541,11 +565,8 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         else:
             contained_type = Any
 
-        inner_spec = ConstructorRegistry.get_primitive_spec(
-            PrimitiveTypeInfo.make(
-                raw_annotation=contained_type,
-                parent_markers=type_info.markers - {_markers.UseAppendAction},
-            )
+        inner_spec = ConstructorRegistry.get_primitive_spec_from_annotation(
+            contained_type, type_info.markers - {_markers.UseAppendAction}
         )
         if isinstance(inner_spec, UnsupportedTypeAnnotationError):
             return UnsupportedTypeAnnotationError(
@@ -586,7 +607,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                 metavar=inner_spec.metavar,
                 instance_from_str=inner_spec.instance_from_str,
                 is_instance=lambda x: (
-                    isinstance(x, container_type)
+                    isinstance(x, instance_type)
                     and all(inner_spec.is_instance(i) for i in x)
                 ),
                 str_from_instance=str_from_instance,
@@ -599,7 +620,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                 metavar=_strings.multi_metavar_from_single(inner_spec.metavar),
                 instance_from_str=instance_from_str,
                 is_instance=lambda x: (
-                    isinstance(x, container_type)
+                    isinstance(x, instance_type)
                     and all(inner_spec.is_instance(i) for i in x)
                 ),
                 str_from_instance=str_from_instance,
@@ -630,8 +651,8 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
 
         inner_specs: list[PrimitiveConstructorSpec] = []
         for contained_type in types:
-            spec = ConstructorRegistry.get_primitive_spec(
-                PrimitiveTypeInfo.make(contained_type, type_info.markers)
+            spec = ConstructorRegistry.get_primitive_spec_from_annotation(
+                contained_type, type_info.markers
             )
             if isinstance(spec, UnsupportedTypeAnnotationError):
                 return UnsupportedTypeAnnotationError(
@@ -728,17 +749,11 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             key_type, val_type = type_args
         else:
             return None
-        key_spec = ConstructorRegistry.get_primitive_spec(
-            PrimitiveTypeInfo.make(
-                raw_annotation=key_type,
-                parent_markers=type_info.markers,
-            )
+        key_spec = ConstructorRegistry.get_primitive_spec_from_annotation(
+            key_type, type_info.markers
         )
-        val_spec = ConstructorRegistry.get_primitive_spec(
-            PrimitiveTypeInfo.make(
-                raw_annotation=val_type,
-                parent_markers=type_info.markers - {_markers.UseAppendAction},
-            )
+        val_spec = ConstructorRegistry.get_primitive_spec_from_annotation(
+            val_type, type_info.markers - {_markers.UseAppendAction}
         )
         if isinstance(key_spec, UnsupportedTypeAnnotationError):
             return UnsupportedTypeAnnotationError(
@@ -844,7 +859,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         str_choices = tuple(
             (
                 (
-                    x.value
+                    str(x.value)
                     if _markers.EnumChoicesFromValues in type_info.markers
                     else x.name
                 )
@@ -853,12 +868,20 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             )
             for x in choices
         )
+
+        def str_from_instance(instance: Any) -> list[str]:
+            # Enums should be printed using the same strings that we use for choices.
+            for choice, str_choice in zip(choices, str_choices):
+                if type(choice) is type(instance) and choice == instance:
+                    return [str_choice]
+            return [str(instance)]
+
         return PrimitiveConstructorSpec(
             nargs=1,
             metavar="{" + ",".join(str_choices) + "}",
             instance_from_str=lambda args: choices[str_choices.index(args[0])],
             is_instance=lambda x: x in choices,
-            str_from_instance=lambda instance: [str(instance)],
+            str_from_instance=str_from_instance,
             choices=str_choices,
         )
 
@@ -878,7 +901,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
 
         # General unions, eg Union[int, bool]. We'll try to convert these from left to
         # right.
-        option_specs: dict[Type[object], PrimitiveConstructorSpec] = {}
+        option_specs: list[tuple[Any, PrimitiveConstructorSpec]] = []
         choices: tuple[str, ...] | None = ()
         nargs: int | tuple[int, ...] | Literal["*"] = 1
         first = True
@@ -901,7 +924,9 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             ):
                 continue
 
-            option_spec = ConstructorRegistry.get_primitive_spec(option_type_info)
+            option_spec = ConstructorRegistry.get_primitive_spec_from_annotation(
+                t, type_info.markers
+            )
             if isinstance(option_spec, UnsupportedTypeAnnotationError):
                 return UnsupportedTypeAnnotationError(
                     (
@@ -918,7 +943,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             elif choices is not None:
                 choices = choices + option_spec.choices
 
-            option_specs[t] = option_spec
+            option_specs.append((t, option_spec))
             if not (t is type(None) and _markers.DisallowNone in type_info.markers):
                 metavar_parts.append(option_spec.metavar)
 
@@ -956,7 +981,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
 
         def union_instantiator(strings: list[str]) -> Any:
             errors = []
-            for i, (t, option_spec) in enumerate(option_specs.items()):
+            for t, option_spec in option_specs:
                 # Check if NoneType is disallowed.
                 if t is type(None) and _markers.DisallowNone in type_info.markers:
                     continue
@@ -966,7 +991,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                     x not in option_spec.choices for x in strings
                 ):
                     errors.append(
-                        f"{options[i]}: {strings} does not match choices {option_spec.choices}"
+                        f"{t}: {strings} does not match choices {option_spec.choices}"
                     )
                     continue
 
@@ -984,11 +1009,11 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                         return option_spec.instance_from_str(strings)
                     except ValueError as e:
                         # Failed, try next instantiator.
-                        errors.append(f"{options[i]}: {e.args[0]}")
+                        errors.append(f"{t}: {e.args[0] if e.args else e}")
                 else:
                     errors.append(
-                        f"{options[i]}: input length {len(strings)} did not match expected"
-                        f" argument count {option_spec.nargs} of `[bold]{option_spec.metavar}[/bold]`"
+                        f"{t}: input length {len(strings)} did not match expected"
+                        f" argument count {option_spec.nargs} of `{option_spec.metavar}`"
                     )
             raise ValueError(
                 f"no type matching {metavar} could be instantiated from"
@@ -997,7 +1022,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
 
         def str_from_instance(instance: Any) -> list[str]:
             fuzzy_match = None
-            for option_spec in option_specs.values():
+            for _, option_spec in option_specs:
                 is_instance = option_spec.is_instance(instance)
                 if is_instance is True:
                     return option_spec.str_from_instance(instance)
@@ -1016,11 +1041,9 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             nargs=nargs,
             metavar=metavar,
             instance_from_str=union_instantiator,
-            is_instance=lambda x: any(
-                spec.is_instance(x) for spec in option_specs.values()
-            ),
+            is_instance=lambda x: any(spec.is_instance(x) for _, spec in option_specs),
             str_from_instance=str_from_instance,
-            choices=None if choices is None else tuple(set(choices)),
+            choices=None if choices is None else tuple(dict.fromkeys(choices)),
         )
 
     @registry.primitive_rule
@@ -1102,7 +1125,7 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
                     f"Could not parse '{args[0]}' as Python literal: {e}"
                 ) from e
 
-            # Validate the type using typeguard.
+            # Validate the type.
             if not _resolver.is_instance(type_info.type, value):
                 raise ValueError(
                     f"Value {value} (type {type(value)}) does not match expected type {type_info.type}"
@@ -1138,7 +1161,9 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             # Get type arguments.
             args = get_args(typ)
 
-            if origin in (list, List):
+            if is_typing_union(origin):
+                return "|".join(map(get_metavar_for_type, args))
+            elif origin in (list, List):
                 elem = get_metavar_for_type(args[0])
                 return f"[{elem},...]"
             elif origin in (tuple, Tuple):
