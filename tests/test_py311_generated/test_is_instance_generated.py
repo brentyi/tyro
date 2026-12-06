@@ -12,6 +12,7 @@ from typing import (
     Any,
     BinaryIO,
     Callable,
+    ClassVar,
     Dict,
     FrozenSet,
     Generic,
@@ -61,6 +62,11 @@ class PartialMovie(TypedDict, total=False):
     tags: List[int]
 
 
+class StringMovie(TypedDict, total=False):
+    name: "Required[str]"
+    year: "int"
+
+
 class Unresolvable(TypedDict):
     x: "DoesNotExist"  # type: ignore  # noqa: F821
 
@@ -69,6 +75,14 @@ class Runner(Protocol):
     name: str
 
     def run(self) -> None: ...
+
+
+class HasInstanceAttribute(Protocol):
+    name: str
+
+
+class HasClassVar(Protocol):
+    name: ClassVar[str]
 
 
 class GoodRunner:
@@ -167,6 +181,8 @@ def required_kwarg(*, a): ...
         (PartialMovie, {"name": "a"}, True),
         (PartialMovie, {"tags": [1]}, False),
         (PartialMovie, {"name": "a", "tags": ["b"]}, False),
+        (StringMovie, {"name": "a"}, True),
+        (StringMovie, {"year": 1}, False),
         (Unresolvable, {"x": 1}, True),
         (Unresolvable, {}, False),
         (Runner, GoodRunner(), True),
@@ -182,8 +198,14 @@ def required_kwarg(*, a): ...
         (Type[Any], str, True),
         (Type[BoundT], str, False),  # type: ignore
         (Type[ConstrainedT], str, True),  # type: ignore
+        (Type[ConstrainedT], bytes, False),  # type: ignore
+        (Type[T], str, True),  # type: ignore
+        (Type[Any], 1, False),
         (Type[Runner], GoodRunner, True),
         (Type[Runner], int, False),
+        # Classes need class variables, but not instance attributes.
+        (Type[HasInstanceAttribute], int, True),
+        (Type[HasClassVar], int, False),
         (Type[Box[int]], Box, True),
         (Type[Box[int]], Box[str], True),
         (Callable, two_args, True),

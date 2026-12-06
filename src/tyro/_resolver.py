@@ -470,7 +470,6 @@ def is_closed(typ: Any) -> bool:
         out = (
             is_closed(typ.__origin__)
             and "__tyro_markers__" not in typ.__dict__
-            and not hasattr(typ.__origin__, "__tyro_markers__")
             and not _has_constructor_config(typ.__metadata__)
         )
     elif cls is GenericAlias:

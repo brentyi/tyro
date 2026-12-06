@@ -3,7 +3,6 @@ defaults, from general callables."""
 
 from __future__ import annotations
 
-import collections.abc
 import contextlib
 import enum
 import functools
@@ -26,7 +25,7 @@ from tyro.constructors._primitive_spec import PrimitiveConstructorSpec
 from . import _docstrings, _resolver, _strings, _unsafe_cache
 from . import _fmtlib as fmt
 from ._record import Record
-from ._singleton import MISSING_NONPROP, is_missing, is_sentinel
+from ._singleton import MISSING_NONPROP, is_missing
 from ._typing_compat import (
     is_typing_annotated,
     is_typing_literal,
@@ -205,41 +204,7 @@ class FieldDefinition(Record):
         )
 
 
-def _is_primitive_only_collection(
-    typ: Any, default_instance: Any, markers: set[Any]
-) -> bool:
-    """Returns True if `typ` is a subscripted sequence or tuple type that we're certain
-    should be treated as a primitive. This mirrors logic in the default struct rules."""
-    origin = get_origin(typ)
-    args = get_args(typ)
-    if len(args) == 0 or Any in args:
-        return False
-
-    if origin is tuple and Ellipsis not in args:
-        # Fixed-length tuples.
-        if not is_sentinel(default_instance) and (
-            type(default_instance) is not tuple or len(default_instance) != len(args)
-        ):
-            return False
-    elif origin not in (list, set, tuple, collections.abc.Sequence):
-        return False
-    elif not is_missing(default_instance) and type(default_instance) not in (
-        list,
-        set,
-        tuple,
-    ):
-        return False
-
-    for arg in args:
-        if arg is Ellipsis:
-            continue
-        spec = ConstructorRegistry.get_primitive_spec_from_annotation(arg, markers)
-        if not isinstance(spec, PrimitiveConstructorSpec) or spec.nargs == "*":
-            return False
-    return True
-
-
-def _is_struct_type_fast(typ: Any, default_instance: Any) -> bool | None:
+def _is_struct_type_fast(typ: Any) -> bool | None:
     """Avoid the cost of building a field list for common types. Returns `None` if we
     should take the slow path instead."""
 
@@ -277,10 +242,6 @@ def _is_struct_type_fast(typ: Any, default_instance: Any) -> bool | None:
         # These are supported by the primitive rules, and ignored by the struct rules.
         spec = ConstructorRegistry.get_primitive_spec_from_annotation(typ, set())
         return False if isinstance(spec, PrimitiveConstructorSpec) else None
-
-    markers = {x for x in metadata if isinstance(x, _markers._Marker)}
-    if _is_primitive_only_collection(typ_stripped, default_instance, markers):
-        return False
     return None
 
 
@@ -296,7 +257,7 @@ def is_struct_type(
     without defaults to be treated as struct types (for subcommand creation).
     """
 
-    maybe_out = _is_struct_type_fast(typ, default_instance)
+    maybe_out = _is_struct_type_fast(typ)
     if maybe_out is not None:
         return maybe_out
 

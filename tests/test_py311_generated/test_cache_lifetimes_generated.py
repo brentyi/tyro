@@ -12,11 +12,6 @@ from typing import Any, Generic, List, Optional, TypeVar
 import pytest
 
 import tyro
-from tyro.constructors import (
-    ConstructorRegistry,
-    PrimitiveConstructorSpec,
-    PrimitiveTypeInfo,
-)
 
 T = TypeVar("T")
 
@@ -125,23 +120,6 @@ def test_stacks_are_unwound() -> None:
     with _unsafe_cache.cache_scope():
         stack.append(frozenset())  # Never popped.
     assert len(stack) == length
-
-
-def test_rule_added_to_default_registry() -> None:
-    def main(x: str = "a") -> str:
-        return x
-
-    assert tyro.cli(main, args=["--x", "b"]) == "b"
-    registry = ConstructorRegistry._active_registries[0]
-    spec = ConstructorRegistry.get_primitive_spec(PrimitiveTypeInfo.make(str, set()))
-    assert isinstance(spec, PrimitiveConstructorSpec)
-    spec = dataclasses.replace(spec, instance_from_str=lambda args: "X" + args[0])
-    registry.primitive_rule(lambda info: spec if info.type is str else None)
-    try:
-        assert tyro.cli(main, args=["--x", "b"]) == "Xb"
-    finally:
-        registry._primitive_rules.pop()
-    assert tyro.cli(main, args=["--x", "b"]) == "b"
 
 
 def test_nested_call() -> None:

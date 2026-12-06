@@ -9,29 +9,15 @@ from tyro.constructors._struct_spec import (
     UnsupportedStructTypeMessage,
 )
 
-from . import _fields, _resolver, _settings, _singleton, _unsafe_cache
+from . import _fields, _settings, _singleton
 from . import _fmtlib as fmt
 from .conf import _confstruct, _markers
-
-
-def _strip_subcommand_configs(typ: Any) -> Any:
-    """Strip configuration objects that aren't relevant when a default is provided. This
-    only does anything if it will result in a plain type."""
-    unwrapped, annotations = _resolver.unwrap_annotated(typ, "all")
-    if (
-        type(typ) is not type
-        and type(unwrapped) is type
-        and all(isinstance(x, _confstruct._SubcommandConfig) for x in annotations)
-    ):
-        return unwrapped
-    return typ
 
 
 def _count_matching_fields(
     default: Any,
     subcommand_default: Any,
     subcommand_type: Any,
-    default_args_cache: Dict[Any, Dict[str, Any]],
 ) -> Tuple[int, int]:
     """Count matching fields between default and subcommand_default.
 
@@ -70,12 +56,7 @@ def _count_matching_fields(
             result[key] = arg.field.default
         return result
 
-    # The default is often compared to many subcommands that share a type.
-    subcommand_type = _strip_subcommand_configs(subcommand_type)
-    key = _unsafe_cache.type_key(subcommand_type)
-    if key not in default_args_cache:
-        default_args_cache[key] = get_arg_defaults(default, subcommand_type)
-    default_args = default_args_cache[key]
+    default_args = get_arg_defaults(default, subcommand_type)
     subcommand_args = get_arg_defaults(subcommand_default, subcommand_type)
 
     # Count matching names (structural similarity).
@@ -130,18 +111,13 @@ def match_subcommand(
 
     # Find all type-compatible subcommands.
     compatible_matches: list[str] = []
-    is_match_cache: Dict[Any, bool] = {}
+    errors: list[InvalidDefaultInstanceError] = []
     for subcommand_name, subcommand_type in subcommand_type_from_name.items():
-        key = _unsafe_cache.type_key(_strip_subcommand_configs(subcommand_type))
-        is_match = is_match_cache.get(key)
-        if is_match is None:
-            is_match = not isinstance(
-                _recursive_struct_match(subcommand_type, default, root=True),
-                InvalidDefaultInstanceError,
-            )
-            is_match_cache[key] = is_match
-        if is_match:
+        maybe_error = _recursive_struct_match(subcommand_type, default, root=True)
+        if not isinstance(maybe_error, InvalidDefaultInstanceError):
             compatible_matches.append(subcommand_name)
+        else:
+            errors.append(maybe_error)
 
     # Fast path: if only one match, return it immediately.
     # For argparse backend, always compute similarity to catch errors early.
@@ -153,16 +129,13 @@ def match_subcommand(
     if len(compatible_matches) > 0:
         best_match: str | None = None
         best_count: Tuple[int, int] = (-1, -1)
-        default_args_cache: Dict[Any, Dict[str, Any]] = {}
         for subcommand_name in compatible_matches:
             subcommand_type = subcommand_type_from_name[subcommand_name]
             conf = subcommand_config_from_name.get(subcommand_name)
             conf_default = (
                 conf.default if conf is not None else _singleton.MISSING_NONPROP
             )
-            count = _count_matching_fields(
-                default, conf_default, subcommand_type, default_args_cache
-            )
+            count = _count_matching_fields(default, conf_default, subcommand_type)
             if count > best_count:
                 best_count = count
                 best_match = subcommand_name
@@ -173,9 +146,7 @@ def match_subcommand(
     # No compatible matches found. Print a detailed error message showing why each
     # subcommand was rejected.
     details = []
-    for subcommand_name, subcommand_type in subcommand_type_from_name.items():
-        error = _recursive_struct_match(subcommand_type, default, root=True)
-        assert isinstance(error, InvalidDefaultInstanceError)
+    for subcommand_name, error in zip(subcommand_type_from_name, errors):
         details.append("")
         details.append(
             fmt.text(

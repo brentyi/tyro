@@ -182,3 +182,17 @@ def test_replaced_spec() -> None:
         [2, 4],
         [(2, 2), (6, 4)],
     )
+
+
+@pytest.mark.parametrize("is_repeating", [False, True])
+def test_choices_for_multiple_arguments(is_repeating: bool) -> None:
+    spec: Any = PrimitiveConstructorSpec(
+        nargs=2,
+        metavar="X",
+        instance_from_str=tuple,
+        is_instance=lambda x: isinstance(x, tuple),
+        str_from_instance=list,
+        choices=("a", "b"),
+    )
+    assert parse_with_backtracking(["a", "b"], (spec,), is_repeating) == [("a", "b")]
+    assert parse_with_backtracking(["a", "c"], (spec,), is_repeating) is None
