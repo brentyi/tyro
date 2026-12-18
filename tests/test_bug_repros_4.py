@@ -242,5 +242,5 @@ def test_subcommand_alias_exact_collision_still_rejected() -> None:
         Annotated[P, tyro.conf.subcommand(name="foo")],
         Annotated[Q, tyro.conf.subcommand(name="bar", aliases=["foo"])],
     ]
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError, match="collides with the canonical name"):
         tyro.cli(M, args=["foo"])

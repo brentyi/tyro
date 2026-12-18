@@ -12,6 +12,9 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import subprocess
+import sys
+import textwrap
 from dataclasses import dataclass
 from typing import Any, Union, cast
 
@@ -114,8 +117,68 @@ def test_subcommand_alias_appears_in_help(capsys):
 
 
 def test_subcommand_alias_must_not_start_with_hyphen():
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError, match="must not start with a hyphen"):
         tyro.conf.subcommand("aa", aliases=["-a"])
+
+
+@pytest.mark.parametrize("optimize", [False, True])
+@pytest.mark.parametrize(
+    "case, message",
+    [
+        ("hyphen", "Subcommand aliases must not start with a hyphen"),
+        ("canonical", "collides with the canonical name"),
+        ("duplicate", "is registered on both"),
+    ],
+)
+def test_subcommand_alias_validation_with_optimization(
+    backend: str, optimize: bool, case: str, message: str
+) -> None:
+    """Invalid aliases must be rejected even when Python removes assertions."""
+    script = textwrap.dedent(
+        """\
+        import dataclasses
+        import sys
+        from typing import Union
+        from typing_extensions import Annotated
+        import tyro
+
+        tyro._experimental_options["backend"] = sys.argv[1]
+        case = sys.argv[2]
+
+        @dataclasses.dataclass
+        class A:
+            x: int = 1
+
+        @dataclasses.dataclass
+        class B:
+            y: int = 2
+
+        try:
+            if case == "hyphen":
+                tyro.conf.subcommand("aa", aliases=["-a"])
+            else:
+                alias = "bb" if case == "canonical" else "shared"
+                cli_type = Union[
+                    Annotated[A, tyro.conf.subcommand("aa", aliases=[alias])],
+                    Annotated[B, tyro.conf.subcommand(
+                        "bb", aliases=[] if case == "canonical" else [alias]
+                    )],
+                ]
+                tyro.cli(cli_type, args=[alias])
+        except ValueError as error:
+            print(error)
+        else:
+            sys.exit("Alias validation was skipped")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, *(["-O"] if optimize else []), "-c", script, backend, case],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert message in result.stdout
 
 
 def test_subcommand_is_default_no_args():
@@ -541,11 +604,8 @@ def test_alias_help_shows_canonical(capsys):
 
 
 def test_alias_collides_with_canonical_in_same_union():
-    """If an alias on one branch matches the canonical name of another, the
-    canonical wins (argparse rejects the alias as a duplicate; tyro backend
-    resolves to canonical first via parser_from_name)."""
-    # argparse raises ArgumentError on duplicate at parser construction.
-    with pytest.raises(Exception):
+    """Reject an alias matching another branch's canonical name on both backends."""
+    with pytest.raises(ValueError, match="collides with the canonical name"):
         tyro.cli(
             cast(
                 Any,
