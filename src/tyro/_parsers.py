@@ -448,7 +448,7 @@ def _validated_aliases(
     parser_from_name: Dict[str, Any],
 ) -> Dict[str, Tuple[str, ...]]:
     """Filter alias entries to those whose canonical is in `parser_from_name`
-    (suppressed branches drop out), and assert no alias collides with a
+    (suppressed branches drop out), and reject aliases that collide with a
     canonical name or with another alias in the same Union."""
     out: Dict[str, Tuple[str, ...]] = {}
     seen: Dict[str, str] = {}  # alias -> canonical-it-belongs-to
@@ -464,14 +464,16 @@ def _validated_aliases(
             # must NOT reject the swapped form: doing so wrongly forbids natural
             # aliases like `run_server` for a `run-server` subcommand (its own
             # canonical), and aliases that are still distinctly reachable.
-            assert alias not in parser_from_name, (
-                f"Alias {alias!r} on subcommand {canonical!r} collides with "
-                f"the canonical name of another subcommand in the same Union."
-            )
-            assert alias not in seen, (
-                f"Alias {alias!r} is registered on both {seen[alias]!r} and "
-                f"{canonical!r} in the same Union."
-            )
+            if alias in parser_from_name:
+                raise ValueError(
+                    f"Alias {alias!r} on subcommand {canonical!r} collides with "
+                    f"the canonical name of another subcommand in the same Union."
+                )
+            if alias in seen:
+                raise ValueError(
+                    f"Alias {alias!r} is registered on both {seen[alias]!r} and "
+                    f"{canonical!r} in the same Union."
+                )
             seen[alias] = canonical
         out[canonical] = aliases
     return out

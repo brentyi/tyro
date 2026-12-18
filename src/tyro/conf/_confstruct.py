@@ -108,7 +108,9 @@ def subcommand(
         aliases: Alternative names for this subcommand. For example, if a
             subcommand is named ``add``, passing ``aliases=("sum", "+")`` lets
             users invoke it as ``add``, ``sum``, or ``+``. Aliases are listed
-            in helptext alongside the canonical name.
+            in helptext alongside the canonical name. Aliases must not start
+            with a hyphen or collide with another subcommand name or alias
+            in the same Union.
         is_default: If ``True``, this subcommand becomes the default when no
             subcommand name is given on the command line. At most one branch
             of a Union may set this.
@@ -121,9 +123,8 @@ def subcommand(
     )
     if aliases is not None:
         for alias in aliases:
-            assert not alias.startswith("-"), (
-                "Subcommand aliases must not start with a hyphen."
-            )
+            if alias.startswith("-"):
+                raise ValueError("Subcommand aliases must not start with a hyphen.")
     return _SubcommandConfig(
         name,
         default,

@@ -135,7 +135,7 @@ def test_subcommand_alias_delimiter_collision() -> None:
             Annotated[B, tyro.conf.subcommand("other", aliases=("aa",))],
         ],
     )
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError, match="collides with the canonical name"):
         tyro.cli(T3, args=["aa"])
 
 
