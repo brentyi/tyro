@@ -11,9 +11,10 @@ This is particularly useful for wandb sweeps integration.
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Literal, Optional, Set, Tuple
+from typing import Dict, List, Literal, Optional, Sequence, Set, Tuple
 
 import pytest
+from helptext_utils import get_helptext_with_checks
 
 import tyro
 
@@ -230,6 +231,18 @@ def test_nested_union_metavar() -> None:
     sys.argv = ["test", "--help"]
     with pytest.raises(SystemExit):
         tyro.cli(Config, config=(tyro.conf.UsePythonSyntaxForLiteralCollections,))
+
+
+def test_nested_abstract_collection() -> None:
+    def main(values: List[Sequence[int]]) -> List[Sequence[int]]:
+        return values
+
+    config = (tyro.conf.UsePythonSyntaxForLiteralCollections,)
+    assert "SEQUENCE" in get_helptext_with_checks(main, config=config)
+    assert tyro.cli(main, args=["--values", "[[1], (2, 3)]"], config=config) == [
+        [1],
+        (2, 3),
+    ]
 
 
 def test_nested_literal_metavar() -> None:

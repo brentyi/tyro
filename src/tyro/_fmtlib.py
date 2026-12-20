@@ -229,26 +229,20 @@ class _Text(Element):
                 stage3_out.append([line if width is None else line.ljust(width)])
                 continue
 
-            active_segment: int | None = None
             need_reset = False
             stage3_out.append([])
             used_line_length = 0
             for part, styles in stage1_line:
-                ansi_part = _Text.get_code(styles)
-                if styles != active_segment:
-                    # Apply formatting for new segment.
-                    if enable_ansi and need_reset:
-                        stage3_out[-1].append(ansi_reset)
-                    if enable_ansi and ansi_part is not None:
-                        stage3_out[-1].append(ansi_part)
-                        need_reset = True
-                    else:
-                        need_reset = False
+                # Apply formatting for new segment.
+                if need_reset:
+                    stage3_out[-1].append(ansi_reset)
+                stage3_out[-1].append(_Text.get_code(styles))
+                need_reset = True
                 stage3_out[-1].append(part)
                 used_line_length += len(part)
             if width is not None:
                 stage3_out[-1].append(" " * (width - used_line_length))
-            if enable_ansi and need_reset:
+            if need_reset:
                 stage3_out[-1].append(ansi_reset)
         return ["".join(parts) for parts in stage3_out]
 

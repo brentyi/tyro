@@ -360,8 +360,8 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
             try:
                 if not issubclass(type_info.type, pathlib.PurePath):
                     return None
-            except TypeError:
-                # `issubclass()` failed, for example for `list[int]` when Python<3.11.
+            except TypeError:  # pragma: no cover (reachable only on Python 3.8-3.10)
+                # `issubclass()` failed, for example for `list[int]`.
                 return None
 
         def path_from_str(args: List[str]) -> Any:

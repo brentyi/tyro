@@ -143,7 +143,7 @@ TypeOrCallableOrNone = TypeVar("TypeOrCallableOrNone", Callable, Type[Any], None
 
 GenericAlias = getattr(types, "GenericAlias", None)
 _LiteralAlias: Any = type(Literal[1])
-if _LiteralAlias is type(List[int]):  # Python 3.8.
+if _LiteralAlias is type(List[int]):  # pragma: no cover (reachable only on Python 3.8)
     _LiteralAlias = object()
 _AnnotatedAlias = type(Annotated[int, None])
 _STANDARD_ALIAS_TYPES: Set[Any] = {
@@ -1258,8 +1258,8 @@ def _check_type(typ: Any, value: Any) -> bool:
         if len(args) == 2 and args[1] is Ellipsis:
             args = args[:1]
         else:
-            if args == ((),):  # `Tuple[()]` in older versions of Python.
-                args = ()
+            if args == ((),):
+                args = ()  # pragma: no cover (reachable only on Python 3.8-3.10)
             # A bare `tuple` can contain anything.
             return typ in (tuple, Tuple) or (
                 len(args) == len(value) and all(map(_check_type, args, value))
