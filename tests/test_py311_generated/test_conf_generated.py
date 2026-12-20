@@ -856,6 +856,18 @@ def test_implicit_default_subcommand_on_frontier() -> None:
     ) == Args(A(3), B(3))
 
 
+def test_per_argument_cascade_argparse_error(backend: str) -> None:
+    if backend != "argparse":
+        pytest.skip("Per-argument CascadeSubcommandArgs is supported by this backend")
+
+    @dataclasses.dataclass(frozen=True)
+    class Args:
+        x: tyro.conf.CascadeSubcommandArgs[int] = 3
+
+    with pytest.raises(ValueError, match="not supported with the argparse backend"):
+        tyro.cli(Args, args=[])
+
+
 def test_cascade_with_union_no_default() -> None:
     """Test CascadeSubcommandArgs with Union at top level without default.
 

@@ -218,15 +218,15 @@ def test_basic_frozenconfigdict() -> None:
     from ml_collections import FrozenConfigDict
 
     def get_config() -> FrozenConfigDict:
-        config_dict = {}
-        config_dict["wandb"] = {}
-        config_dict["wandb"]["mode"] = "online"
-        config_dict["wandb"]["project"] = "test-project"
-
-        config_dict["network"] = {}
-        config_dict["network"]["policy_layer_dims"] = (128,) * 3
-        config_dict["network"]["value_layer_dims"] = (256,) * 5
-        return FrozenConfigDict(config_dict)
+        return FrozenConfigDict(
+            {
+                "wandb": {"mode": "online", "project": "test-project"},
+                "network": {
+                    "policy_layer_dims": (128,) * 3,
+                    "value_layer_dims": (256,) * 5,
+                },
+            }
+        )
 
     def train(config: FrozenConfigDict = get_config()) -> FrozenConfigDict:
         return config  # type: ignore

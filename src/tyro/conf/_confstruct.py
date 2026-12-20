@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-import dataclasses
 from typing import Any, Callable, TypeVar, overload
 
+from .._record import ValueRecord
 from .._singleton import MISSING_NONPROP
 
 T = TypeVar("T")
 
 
-@dataclasses.dataclass(frozen=True)
-class _SubcommandConfig:
+class _SubcommandConfig(ValueRecord):
     name: str | None
     default: Any
     description: str | None
@@ -137,8 +136,7 @@ def subcommand(
     )
 
 
-@dataclasses.dataclass(frozen=True)
-class _ArgConfig:
+class _ArgConfig(ValueRecord):
     name: str | None
     metavar: str | None
     help: str | None

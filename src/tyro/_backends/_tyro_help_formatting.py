@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import dataclasses
-import difflib
 import shlex
-import shutil
 import sys
 from typing import TYPE_CHECKING, NoReturn
 
@@ -14,12 +11,11 @@ from tyro.conf._mutex_group import _MutexGroupConfig
 
 from .. import _fmtlib as fmt
 from .. import _settings, conf
+from .._record import Record, ValueRecord, lazy_property
 from ..constructors._primitive_spec import UnsupportedTypeAnnotationError
-from ._argparse_help_formatting import _get_source_location
 
 
-@dataclasses.dataclass(frozen=True)
-class _CascadedDefaultSubcommandGroupConfig:
+class _CascadedDefaultSubcommandGroupConfig(ValueRecord):
     """Group key for args from a cascaded default subcommand."""
 
     label: str
@@ -148,6 +144,8 @@ def format_help(
             ):
                 description: str | fmt._Text = arg_ctx.source_parser.description
                 if ShowSourcePath in arg_ctx.source_parser.markers:
+                    from ._argparse_help_formatting import _get_source_location
+
                     source_location = _get_source_location(arg_ctx.source_parser.f)
                     if source_location is not None:
                         # Match the color of the "(default: ...)" hint.
@@ -250,7 +248,7 @@ def format_help(
             if compact_mode:
                 # Check if concatenated text would be too wide for the terminal.
                 # If so, split onto separate lines for better readability.
-                terminal_width = shutil.get_terminal_size().columns
+                terminal_width = fmt.get_terminal_columns()
                 # Account for box borders and padding (~10 chars).
                 available_width = terminal_width - 10
                 combined_width = len(invocation) + 1 + len(helptext.as_str_no_ansi())
@@ -409,7 +407,7 @@ def format_help(
     # Arrange group boxes into columns.
     cols: tuple[list[fmt._Box], ...] = ()
     height_breakpoint = 60
-    screen_width = shutil.get_terminal_size().columns
+    screen_width = fmt.get_terminal_columns()
     max_column_count = max(
         1,
         min(
@@ -469,9 +467,7 @@ def format_help(
         out.append(root_description)
         out.append("")
     out.extend(
-        helptext_cols.render(
-            min(shutil.get_terminal_size().columns, helptext_cols.max_width())
-        )
+        helptext_cols.render(min(fmt.get_terminal_columns(), helptext_cols.max_width()))
     )
     return out
 
@@ -541,11 +537,6 @@ def recursive_arg_search(
                 )
                 option_strings = option_strings + inverted
 
-            # Evaluate lazy help if callable.
-            help_text = arg.lowered.help
-            if callable(help_text):
-                help_text = help_text()
-
             arguments.append(
                 _ArgumentInfo(
                     # Currently doesn't handle actions well, eg boolean optional
@@ -554,7 +545,6 @@ def recursive_arg_search(
                     option_strings=option_strings,
                     metavar=arg.lowered.metavar,
                     usage_hint=prog + help_flag,
-                    help=help_text,
                     subcommand_match_score=subcommand_match_score,
                 )
             )
@@ -657,6 +647,8 @@ def unrecognized_args_error(
             )
         )
 
+    import difflib
+
     # Show similar arguments for keyword options.
     for unrecognized_argument in unrecognized_arguments:
         # Sort arguments by similarity.
@@ -682,9 +674,10 @@ def unrecognized_args_error(
                         a=unrecognized_argument, b=option_string
                     ).ratio()
 
-            scored_arguments.append(
-                (arg_info, max(map(get_score, arg_info.option_strings)))
-            )
+            # Arguments with lower scores won't be shown.
+            score = max(map(get_score, arg_info.option_strings))
+            if score >= 0.8:
+                scored_arguments.append((arg_info, score))
 
         # Add information about similar arguments.
         prev_arg_option_strings: tuple[str, ...] | None = None
@@ -709,8 +702,6 @@ def unrecognized_args_error(
                 ),
             )
         ):
-            if score < 0.8:
-                break
             if (
                 score < 0.9
                 and unique_counter >= 3
@@ -854,12 +845,16 @@ def error_and_exit(
     sys.exit(2)
 
 
-@dataclasses.dataclass(frozen=True)
-class _ArgumentInfo:
+class _ArgumentInfo(Record):
     arg: ArgumentDefinition
     option_strings: tuple[str, ...]
     metavar: str | None
     usage_hint: str
-    help: str | None
     subcommand_match_score: float
     """Priority value used when an argument is in the current subcommand tree."""
+
+    @lazy_property
+    def help(self) -> str | None:
+        """Generating helptext is expensive, and only needed for similar arguments."""
+        help_text = self.arg.lowered.help
+        return help_text() if callable(help_text) else help_text

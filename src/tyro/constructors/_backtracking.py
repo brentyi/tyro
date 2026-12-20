@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from ._primitive_spec import PrimitiveConstructorSpec
@@ -72,6 +72,13 @@ def parse_with_backtracking(
         # empty tuple's instantiator.)
         return [] if len(args) == 0 else None
 
+    # Fast path: there's no ambiguity when all argument counts are fixed.
+    if all(isinstance(spec.nargs, int) and spec.nargs > 0 for spec in specs):
+        return _parse_fixed(args, specs, is_repeating)
+
+    # States that we've already explored.
+    visited: set[tuple[int, int, bool]] = set()
+
     # Use iterative approach with explicit stack to avoid recursion limit.
     stack: list[BacktrackState] = [BacktrackState(0, 0, None, None, 0, 0)]
 
@@ -133,11 +140,20 @@ def parse_with_backtracking(
                 if not zero_ok:
                     continue
 
+        # The outcome of a state depends only on the next spec, the next argument, and
+        # whether any arguments have been consumed in this cycle. If we've been here
+        # before, we know that it's a dead end.
+        if nargs_option_idx == 0:
+            key = (spec_idx % len(specs), arg_idx, arg_idx == cycle_start_arg_idx)
+            if key in visited:
+                continue
+            visited.add(key)
+
         # Get nargs options for current spec.
         if spec.nargs == "*":
             # For nargs='*', try all possible lengths from 0 to remaining args.
             # Try longer matches first to prefer consuming more args.
-            nargs_options = tuple(range(len(args) - arg_idx, -1, -1))
+            nargs_options = range(len(args) - arg_idx, -1, -1)
         else:
             nargs_options = (spec.nargs,) if isinstance(spec.nargs, int) else spec.nargs
 
@@ -192,3 +208,31 @@ def parse_with_backtracking(
 
     # No valid parse found.
     return None
+
+
+def _parse_fixed(
+    args: list[str],
+    specs: tuple[PrimitiveConstructorSpec[Any], ...],
+    is_repeating: bool,
+) -> list[Any] | None:
+    """Parse arguments when all specs have a fixed, nonzero number of arguments."""
+    cycle_nargs = sum(cast(int, spec.nargs) for spec in specs)
+    if len(args) != cycle_nargs and not (is_repeating and len(args) % cycle_nargs == 0):
+        return None
+
+    out = []
+    arg_idx = 0
+    while arg_idx < len(args):
+        for spec in specs:
+            next_arg_idx = arg_idx + cast(int, spec.nargs)
+            candidate_args = args[arg_idx:next_arg_idx]
+            arg_idx = next_arg_idx
+            if spec.choices is not None and any(
+                arg not in spec.choices for arg in candidate_args
+            ):
+                return None
+            try:
+                out.append(spec.instance_from_str(candidate_args))
+            except ValueError:
+                return None
+    return out

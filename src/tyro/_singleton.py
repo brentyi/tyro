@@ -22,9 +22,8 @@ class Singleton:
         pass
 
 
-# We subclass `Any` to prevent typeguard from failing for MISSING types.
-#
-# https://github.com/agronholm/typeguard/blob/dd98a9a0ff050166716120cc8614fa90d710a879/src/typeguard/_checkers.py#L933-L935
+# We subclass `Any` so MISSING types are treated as instances of any annotation, both
+# by tyro and by runtime type checkers like typeguard.
 
 
 class PropagatingMissingType(Singleton, SubclassableAny):

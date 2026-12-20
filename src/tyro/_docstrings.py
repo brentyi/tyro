@@ -9,36 +9,46 @@ import io
 import itertools
 import sys
 import tokenize
-from typing import Callable, Dict, Hashable, List, Optional, Set, Tuple, Type, TypeVar
+import weakref
+from typing import (
+    Callable,
+    Dict,
+    Hashable,
+    List,
+    MutableMapping,
+    Optional,
+    Set,
+    Tuple,
+    Type,
+    TypeVar,
+)
 
 from typing_extensions import get_origin, is_typeddict
 
 from tyro._typing_compat import is_typing_generic
 
 from . import _resolver, _strings, _unsafe_cache
+from ._record import ValueRecord
 from .conf import _markers
 
 T = TypeVar("T", bound=Callable)
 
 
-@dataclasses.dataclass(frozen=True)
-class _Token:
+class _Token(ValueRecord):
     token_type: int
     content: str
     logical_line: int
     actual_line: int
 
 
-@dataclasses.dataclass(frozen=True)
-class _FieldData:
+class _FieldData(ValueRecord):
     index: int
     logical_line: int
     actual_line: int
     prev_field_logical_line: int
 
 
-@dataclasses.dataclass(frozen=True)
-class _ClassTokenization:
+class _ClassTokenization(ValueRecord):
     tokens: List[_Token]
     tokens_from_logical_line: Dict[int, List[_Token]]
     tokens_from_actual_line: Dict[int, List[_Token]]
@@ -72,7 +82,7 @@ class _ClassTokenization:
             elif toktype == tokenize.NL:
                 actual_line += 1
                 tokens_from_actual_line[actual_line] = []
-            elif toktype is not tokenize.INDENT:
+            elif toktype not in (tokenize.INDENT, tokenize.DEDENT):
                 token = _Token(
                     token_type=toktype,
                     content=tok,
@@ -266,15 +276,26 @@ def get_class_tokenization_with_field(
     return tokenization
 
 
-@functools.lru_cache(maxsize=1024)
-def parse_docstring_from_object(obj: object) -> Dict[str, str]:
+_docstrings_from_class: MutableMapping[type, Dict[str, str]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def parse_docstring_from_object(obj: type) -> Dict[str, str]:
+    # Cached across calls, but without keeping classes alive.
+    cached = _docstrings_from_class.get(obj)
+    if cached is not None:
+        return cached
+
     import docstring_parser
 
-    return {
+    out = {
         doc.arg_name: doc.description
         for doc in docstring_parser.parse_from_object(obj).params
         if doc.description is not None
     }
+    _docstrings_from_class[obj] = out
+    return out
 
 
 @_unsafe_cache.unsafe_cache(1024)

@@ -45,6 +45,12 @@ global_unrecognized_arg_and_prog: List[Tuple[str, str]] = []
 
 # We inherit from both our local mirror of argparse and the upstream one.
 # Including the latter is purely for `isinstance()`-style checks.
+class TyroSubParsersAction(
+    argparse._SubParsersAction,
+    argparse_sys._SubParsersAction,  # type: ignore
+): ...
+
+
 class TyroArgumentParser(argparse.ArgumentParser, argparse_sys.ArgumentParser):  # type: ignore
     _parser_specification: ParserSpecification
     _parsing_known_args: bool
@@ -54,6 +60,7 @@ class TyroArgumentParser(argparse.ArgumentParser, argparse_sys.ArgumentParser): 
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        self.register("action", "parsers", TyroSubParsersAction)
         self._materialized_subparser_spec = None
 
     @override

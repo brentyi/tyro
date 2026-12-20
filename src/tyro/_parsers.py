@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
-import dataclasses
 import numbers
 import warnings
-from typing import Any, Callable, Dict, List, Set, Tuple, Type, TypeVar, Union, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Set,
+    Tuple,
+    TypeVar,
+    Union,
+    cast,
+)
 
 from typing_extensions import Annotated, get_args, get_origin
 
@@ -23,8 +33,10 @@ from . import (
     _singleton,
     _strings,
     _subcommand_matching,
+    _unsafe_cache,
 )
 from . import _fmtlib as fmt
+from ._record import Record, lazy_property
 from ._typing_compat import is_typing_union
 from .conf import _confstruct, _markers
 from .constructors._primitive_spec import (
@@ -35,20 +47,23 @@ from .constructors._primitive_spec import (
 T = TypeVar("T")
 
 
-@dataclasses.dataclass()
-class LazyParserSpecification:
+class LazyParserSpecification(Record):
     """Lazy wrapper that defers full ParserSpecification creation until needed.
 
-    Stores lightweight metadata (description) for fast help text generation,
+    Computes lightweight metadata (description) for fast help text generation,
     while deferring expensive parser construction until actually needed.
     """
 
     # Lightweight field needed for tyro help formatting.
-    description: str
+    _description_factory: Callable[[], str]
 
     # Factory for creating the full parser when needed.
     _factory: Callable[[], ParserSpecification]
-    _cached: ParserSpecification | None = dataclasses.field(default=None, init=False)
+    _cached: ParserSpecification | None = None
+
+    @lazy_property
+    def description(self) -> str:
+        return self._description_factory()
 
     def evaluate(self) -> ParserSpecification:
         """Get the full ParserSpecification, creating it if needed."""
@@ -57,8 +72,7 @@ class LazyParserSpecification:
         return self._cached
 
 
-@dataclasses.dataclass()
-class ArgWithContext:
+class ArgWithContext(Record):
     arg: _arguments.ArgumentDefinition
     source_parser: ParserSpecification
     """ParserSpecification that directly contains this argument."""
@@ -66,13 +80,12 @@ class ArgWithContext:
     """Furthest ancestor of `source_parser` within the same (sub)command."""
 
 
-@dataclasses.dataclass(frozen=True)
-class ParserSpecification:
+class ParserSpecification(Record):
     """Each parser contains a list of arguments and optionally some subparsers."""
 
     f: Callable
-    markers: Set[_markers._Marker]
-    description: str
+    markers: frozenset[_markers._Marker]
+    lazy_description: str | Callable[[], str | None] | None
     args: List[_arguments.ArgumentDefinition]
     field_list: List[_fields.FieldDefinition]
     child_from_prefix: Dict[str, ParserSpecification]
@@ -89,12 +102,26 @@ class ParserSpecification:
     subparser_parent: ParserSpecification | None
     prog_suffix: str
 
+    @lazy_property
+    def description(self) -> str:
+        """Description of this parser. Docstring parsing is expensive, so we only
+        evaluate this when it's needed for helptext."""
+        desc = self.lazy_description
+        if callable(desc):
+            desc = desc()
+        # A lazy description can evaluate to None, for example when a nested
+        # field has no attribute docstring. Fall back to the docstring of the
+        # type itself. An explicit empty string suppresses this fallback.
+        if desc is None:
+            desc = _docstrings.get_callable_description(self.f)
+        return _strings.remove_single_line_breaks(desc)
+
     @staticmethod
     def from_callable_or_type(
         f: Callable[..., T],
-        markers: Set[_markers.Marker],
+        markers: Iterable[_markers.Marker],
         description: str | Callable[[], str | None] | None,
-        parent_classes: Set[Type[Any]],
+        parent_classes: Set[Any],
         default_instance: Union[
             T, _singleton.PropagatingMissingType, _singleton.NonpropagatingMissingType
         ],
@@ -108,7 +135,7 @@ class ParserSpecification:
 
         # Consolidate subcommand types.
         f_unwrapped, new_markers = _resolver.unwrap_annotated(f, _markers._Marker)
-        markers = markers | set(new_markers)
+        markers = frozenset(markers).union(new_markers)
 
         # Cycle detection.
         #
@@ -118,9 +145,9 @@ class ParserSpecification:
         #   depending the default value. (example: ml_collections.ConfigDict)
         max_nesting_depth = 128
         if (
-            f in parent_classes
+            intern_prefix.count(".") > max_nesting_depth
+            and _unsafe_cache.make_key(f) in parent_classes
             and f is not dict
-            and intern_prefix.count(".") > max_nesting_depth
         ):
             raise UnsupportedTypeAnnotationError(
                 (
@@ -134,7 +161,7 @@ class ParserSpecification:
         # TODO: we are abusing the (minor) distinctions between types, classes, and
         # callables throughout the code. This is mostly for legacy reasons, could be
         # cleaned up.
-        parent_classes = parent_classes | {cast(Type, f)}
+        parent_classes = parent_classes | {_unsafe_cache.make_key(f)}
 
         # Wrap our type with a dummy dataclass if it can't be treated as a
         # nested type. For example: passing in f=int will result in a dataclass
@@ -267,36 +294,28 @@ class ParserSpecification:
                     len(nested_parser.args) >= 1
                     and _markers._OPTIONAL_GROUP in nested_parser.args[0].field.markers
                 ):
-                    current_helptext = helptext_from_intern_prefixed_field_name[
-                        class_field_name
-                    ]
-                    # Evaluate lazy helptext before concatenating.
-                    if callable(current_helptext):
-                        current_helptext = current_helptext()
-                    helptext_from_intern_prefixed_field_name[class_field_name] = (
-                        ("" if current_helptext is None else current_helptext + "\n\n")
-                        + "Default: "
-                        + str(field.default)
-                    )
 
-        # Evaluate lazy description if callable.
-        desc = (
-            description
-            if description is not None
-            else _docstrings.get_callable_description(f)
-        )
-        if callable(desc):
-            desc = desc()
-        # A lazy description can evaluate to None, for example when a nested
-        # field has no attribute docstring. Fall back to the docstring of the
-        # type itself. An explicit empty string suppresses this fallback.
-        if desc is None:
-            desc = _docstrings.get_callable_description(f)
+                    def evaluate_optional_group_helptext(
+                        evaluate_group_helptext: Callable[
+                            [], str | None
+                        ] = evaluate_group_helptext,
+                        default: Any = field.default,
+                    ) -> str:
+                        helptext = evaluate_group_helptext()
+                        return (
+                            ("" if helptext is None else helptext + "\n\n")
+                            + "Default: "
+                            + str(default)
+                        )
+
+                    helptext_from_intern_prefixed_field_name[class_field_name] = (
+                        evaluate_optional_group_helptext
+                    )
 
         parser_spec = ParserSpecification(
             f=f,
             markers=markers,
-            description=_strings.remove_single_line_breaks(desc),
+            lazy_description=description,
             args=args,
             field_list=field_list,
             child_from_prefix=child_from_prefix,
@@ -329,7 +348,7 @@ class ParserSpecification:
 
 def handle_field(
     field: _fields.FieldDefinition,
-    parent_classes: Set[Type[Any]],
+    parent_classes: Set[Any],
     intern_prefix: str,
     extern_prefix: str,
     subcommand_prefix: str,
@@ -345,14 +364,14 @@ def handle_field(
     # There's some similar Union-specific logic for this in narrow_union_type(). We
     # may be able to consolidate this.
     if (
-        not _resolver.is_instance(field.type_stripped, field.default)
+        not _singleton.is_sentinel(field.default)
         # If a custom constructor is set, static_type may not be
         # matched to the annotated type.
         and field.argconf.constructor_factory is None
-        and not _singleton.is_sentinel(field.default)
         # The numeric tower in Python is wacky. This logic is non-critical, so
         # we'll just skip it (+the complexity) for numbers.
         and not isinstance(field.default, numbers.Number)
+        and not _resolver.is_instance(field.type_stripped, field.default)
     ):
         # If the default value doesn't match the resolved type, we expand the
         # type. This is inspired by https://github.com/brentyi/tyro/issues/88.
@@ -371,8 +390,11 @@ def handle_field(
     # a custom primitive exists for the type.
     force_primitive = (
         len(_resolver.unwrap_annotated(field.type, PrimitiveConstructorSpec)[1]) > 0
-    ) or ConstructorRegistry._is_primitive_type(
-        field.type, field.markers, nondefault_only=True
+    ) or (
+        ConstructorRegistry._has_custom_rules()
+        and ConstructorRegistry._is_primitive_type(
+            field.type, field.markers, nondefault_only=True
+        )
     )
 
     if not force_primitive:
@@ -477,23 +499,39 @@ def _validated_aliases(
     return out
 
 
-@dataclasses.dataclass(frozen=True)
-class SubparsersSpecification:
+_struct_free_unions = _unsafe_cache.make_cache()
+"""Annotations that we know don't result in any subcommands, stored as keys."""
+
+
+_DEFAULT_SUBCOMMAND_CONFIG = _confstruct._SubcommandConfig(
+    "unused",
+    description=None,
+    default=_singleton.MISSING_NONPROP,
+    prefix_name=True,
+    constructor_factory=None,
+)
+
+
+def _get_full_name(typ: Any) -> str:
+    """Get a name for a type, for use in warnings."""
+    typ = _resolver.unwrap_annotated(typ)
+    name = getattr(typ, "__name__", None)
+    return f"{typ.__module__}.{name}" if name is not None else str(typ)
+
+
+class SubparsersSpecification(Record):
     """Structure for defining subparsers. Each subparser is a parser with a name."""
 
     description: str | Callable[[], str | None] | None
     parser_from_name: Dict[str, LazyParserSpecification]
     default_name: str | None
-    default_parser: ParserSpecification | None
     intern_prefix: str
     extern_prefix: str
     required: bool
     default_instance: Any
-    options: Tuple[Union[Type[Any], Callable], ...]
+    option_from_name: Dict[str, Any]
     prog_suffix: str
-    aliases_from_name: Dict[str, Tuple[str, ...]] = dataclasses.field(
-        default_factory=dict
-    )
+    aliases_from_name: Dict[str, Tuple[str, ...]]
 
     def display_name(self, canonical: str) -> str:
         """Render a subcommand name with its aliases for help output:
@@ -515,14 +553,13 @@ class SubparsersSpecification:
         for canonical, aliases in self.aliases_from_name.items():
             for alias in aliases:
                 out[alias] = canonical
-        # Frozen dataclass: bypass __setattr__ to memoize.
-        object.__setattr__(self, "_canonical_from_alias", out)
+        self._canonical_from_alias = out
         return out
 
     @staticmethod
     def from_field(
         field: _fields.FieldDefinition,
-        parent_classes: Set[Type[Any]],
+        parent_classes: Set[Any],
         intern_prefix: str,
         extern_prefix: str,
         prog_suffix: str,
@@ -534,6 +571,14 @@ class SubparsersSpecification:
         # Union of classes should create subparsers.
         typ = _resolver.unwrap_annotated(field.type_stripped)
         if not is_typing_union(get_origin(typ)):
+            return None
+
+        # Share work between fields with the same annotation.
+        union_key = _unsafe_cache.type_key(typ)
+        if (
+            union_key in _struct_free_unions
+            and not ConstructorRegistry._has_custom_rules()
+        ):
             return None
 
         # We don't use sets here to retain order of subcommands.
@@ -593,6 +638,7 @@ class SubparsersSpecification:
             return False
 
         if not found_subcommand_conf and not recursive_contains_struct_type(options):
+            _struct_free_unions[union_key] = True
             return None
 
         # Get subcommand configurations from `tyro.conf.subcommand()`.
@@ -624,15 +670,10 @@ class SubparsersSpecification:
             subcommand_names.append(subcommand_name)
             if subcommand_name in subcommand_type_from_name:
                 # Raise a warning that the subcommand already exists
-                original_type = subcommand_type_from_name[subcommand_name]
-                original_type_full_name = (
-                    f"{original_type.__module__}.{original_type.__name__}"
+                original_type_full_name = _get_full_name(
+                    subcommand_type_from_name[subcommand_name]
                 )
-                new_type_full_name = (
-                    f"{option_unwrapped.__module__}.{option_unwrapped.__name__}"
-                    if option_unwrapped is not None
-                    else "none"
-                )
+                new_type_full_name = _get_full_name(option_unwrapped)
 
                 warnings.warn(
                     f"Duplicate subcommand name detected: '{subcommand_name}' is already used for "
@@ -741,27 +782,19 @@ class SubparsersSpecification:
 
         # Add subcommands for each option.
         parser_from_name: Dict[str, LazyParserSpecification] = {}
+        option_from_name: Dict[str, Any] = {}
         for option, subcommand_name in zip(options, subcommand_names):
             # Get a subcommand config: either pulled from the type annotations or the
             # field default.
-            if subcommand_name in subcommand_config_from_name:
-                subcommand_config = subcommand_config_from_name[subcommand_name]
-            else:
-                subcommand_config = _confstruct._SubcommandConfig(
-                    "unused",
-                    description=None,
-                    default=_singleton.MISSING_NONPROP,
-                    prefix_name=True,
-                    constructor_factory=None,
-                )
+            subcommand_config = subcommand_config_from_name.get(
+                subcommand_name, _DEFAULT_SUBCOMMAND_CONFIG
+            )
 
             # If names match, borrow subcommand default from field default.
             if default_name == subcommand_name and not _singleton.is_missing(
                 field.default
             ):
-                subcommand_config = dataclasses.replace(
-                    subcommand_config, default=field.default
-                )
+                subcommand_config = subcommand_config.replace(default=field.default)
 
             # Strip the subcommand config from the option type.
             # Relevant: https://github.com/brentyi/tyro/pull/117
@@ -779,32 +812,37 @@ class SubparsersSpecification:
             ):
                 continue
 
+            option_from_name[subcommand_name] = option
             if len(annotations) == 0:
                 option = option_unwrapped
             else:
                 option = Annotated[(option_unwrapped,) + annotations]  # type: ignore
 
-            # Extract description early for fast help text generation.
+            # Create lazy description for fast help text generation.
             # If no explicit description, get it from the callable's docstring.
-            description_for_help = subcommand_config.description
-            if option_unwrapped is type(None):
-                description_for_help = ""
-            elif description_for_help is None:
-                description_for_help = _docstrings.get_callable_description(
-                    option_unwrapped
+            def description_factory(
+                description_captured: str | None = subcommand_config.description,
+                option_captured: Any = option_unwrapped,
+            ) -> str:
+                if option_captured is type(None):
+                    return ""
+                return _strings.remove_single_line_breaks(
+                    description_captured
+                    if description_captured is not None
+                    else _docstrings.get_callable_description(option_captured)
                 )
 
             # Create lazy parser: defer expensive parsing until actually needed.
             def parser_factory(
                 option_captured: Any = option,
-                markers_captured: Set[_markers._Marker] = field.markers,
+                markers_captured: frozenset[_markers._Marker] = field.markers,
                 subcommand_config_captured: _confstruct._SubcommandConfig = subcommand_config,
-                parent_classes_captured: Set[Type[Any]] = parent_classes,
+                parent_classes_captured: Set[Any] = parent_classes,
                 intern_prefix_captured: str = intern_prefix,
                 extern_prefix_captured: str = extern_prefix,
                 prog_suffix_captured: str = prog_suffix,
                 subcommand_name_captured: str = subcommand_name,
-                field_markers_captured: Set[_markers._Marker] = field.markers,
+                field_markers_captured: frozenset[_markers._Marker] = field.markers,
             ) -> ParserSpecification:
                 with _fields.FieldDefinition.marker_context(
                     tuple(field_markers_captured)
@@ -824,8 +862,7 @@ class SubparsersSpecification:
                         else prog_suffix_captured + " " + subcommand_name_captured,
                     )
                 # Apply prefix to helptext in nested classes in subparsers.
-                subparser = dataclasses.replace(
-                    subparser,
+                subparser = subparser.replace(
                     helptext_from_intern_prefixed_field_name={
                         _strings.make_field_name([intern_prefix_captured, k]): v
                         for k, v in subparser.helptext_from_intern_prefixed_field_name.items()
@@ -834,7 +871,7 @@ class SubparsersSpecification:
                 return subparser
 
             parser_from_name[subcommand_name] = LazyParserSpecification(
-                description=_strings.remove_single_line_breaks(description_for_help),
+                _description_factory=description_factory,
                 _factory=parser_factory,  # type: ignore
             )
 
@@ -844,7 +881,6 @@ class SubparsersSpecification:
 
         # Required if a default is passed in, but the default value has missing
         # parameters.
-        default_parser = None
         if default_name is None:
             # Special case for DisallowNone: if the default would be None but we
             # suppressed the None subcommand due to DisallowNone, keep it optional.
@@ -869,16 +905,12 @@ class SubparsersSpecification:
                 map(lambda arg: arg.lowered.required, default_parser_evaluated.args)
             ):
                 required = True
-                default_parser = None
             # If there are any required subparsers.
             elif any(
                 subparser_spec.required
                 for subparser_spec in default_parser_evaluated.subparsers_from_intern_prefix.values()
             ):
                 required = True
-                default_parser = None
-            else:
-                default_parser = default_parser_evaluated
 
         return SubparsersSpecification(
             # If we wanted, we could add information about the default instance
@@ -888,12 +920,11 @@ class SubparsersSpecification:
             description=field.helptext,
             parser_from_name=parser_from_name,
             default_name=default_name,
-            default_parser=default_parser,
             intern_prefix=intern_prefix,
             extern_prefix=extern_prefix,
             required=required,
             default_instance=field.default,
-            options=tuple(options),
+            option_from_name=option_from_name,
             prog_suffix=prog_suffix,
             aliases_from_name=_validated_aliases(aliases_from_name, parser_from_name),
         )

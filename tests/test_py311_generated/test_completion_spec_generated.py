@@ -465,6 +465,31 @@ def test_tcsh_falls_back_to_shtab(backend: str) -> None:
     assert target.getvalue().strip(), "Expected a non-empty tcsh completion script"
 
 
+@pytest.mark.parametrize("shell", ["bash", "zsh", "tcsh"])
+def test_subcommand_options_in_completion(shell: str) -> None:
+    """Options for subcommands should be completed. shtab 1.14.1 finds subcommands by
+    checking for argparse's subparser type, which we have our own copy of."""
+
+    @dataclasses.dataclass
+    class SubA:
+        value_a: int = 1
+
+    @dataclasses.dataclass
+    class SubB:
+        value_b: int = 2
+
+    @dataclasses.dataclass
+    class Config:
+        sub: SubA | SubB
+
+    target = io.StringIO()
+    with pytest.raises(SystemExit), contextlib.redirect_stdout(target):
+        tyro.cli(Config, args=["--tyro-print-completion", shell])
+    # Dashes are omitted for tcsh.
+    assert "sub.value-a" in target.getvalue()
+    assert "sub.value-b" in target.getvalue()
+
+
 def test_nested_dataclass_completion(backend: str) -> None:
     """Test that nested dataclass fields are included in completion spec.
 

@@ -4,13 +4,12 @@ defaults, from general callables."""
 from __future__ import annotations
 
 import contextlib
-import dataclasses
+import enum
 import functools
 import inspect
 import sys
 from typing import Any, Callable, Dict, Literal, Tuple, Type
 
-import docstring_parser
 from typing_extensions import (
     Annotated,
     Doc,
@@ -25,8 +24,14 @@ from tyro.constructors._primitive_spec import PrimitiveConstructorSpec
 
 from . import _docstrings, _resolver, _strings, _unsafe_cache
 from . import _fmtlib as fmt
+from ._record import Record
 from ._singleton import MISSING_NONPROP, is_missing
-from ._typing_compat import is_typing_annotated, is_typing_unpack
+from ._typing_compat import (
+    is_typing_annotated,
+    is_typing_literal,
+    is_typing_union,
+    is_typing_unpack,
+)
 from .conf import _confstruct, _markers
 from .constructors._registry import ConstructorRegistry, check_default_instances
 from .constructors._struct_spec import (
@@ -36,11 +41,21 @@ from .constructors._struct_spec import (
     UnsupportedStructTypeMessage,
 )
 
-global_context_markers: list[tuple[_markers.Marker, ...]] = []
+global_context_markers = _unsafe_cache.make_thread_local_stack()
+
+_DEFAULT_ARG_CONFIG = _confstruct._ArgConfig(
+    None,
+    None,
+    help=None,
+    help_behavior_hint=None,
+    aliases=None,
+    prefix_name=True,
+    constructor_factory=None,
+    default=MISSING_NONPROP,
+)
 
 
-@dataclasses.dataclass
-class FieldDefinition:
+class FieldDefinition(Record):
     intern_name: str
     extern_name: str
     type: Type[Any] | Callable
@@ -48,7 +63,7 @@ class FieldDefinition:
     type_stripped: Type[Any] | Callable
     default: Any
     helptext: str | Callable[[], str | None] | None
-    markers: set[Any]
+    markers: frozenset[Any]
     custom_constructor: bool
 
     argconf: _confstruct._ArgConfig
@@ -70,11 +85,11 @@ class FieldDefinition:
     def marker_context(markers: tuple[_markers.Marker, ...]):
         """Context for setting markers on fields. All fields created within the
         context will have the specified markers."""
-        global_context_markers.append(markers)
+        global_context_markers.stack.append(markers)
         try:
             yield
         finally:
-            global_context_markers.pop()
+            global_context_markers.stack.pop()
 
     @staticmethod
     def from_field_spec(field_spec: StructFieldSpec) -> FieldDefinition:
@@ -114,30 +129,21 @@ class FieldDefinition:
 
         # Try to extract argconf overrides from type.
         argconfs = tuple(x for x in metadata if isinstance(x, _confstruct._ArgConfig))
-        argconf = _confstruct._ArgConfig(
-            None,
-            None,
-            help=None,
-            help_behavior_hint=None,
-            aliases=None,
-            prefix_name=True,
-            constructor_factory=None,
-            default=MISSING_NONPROP,
-        )
+        argconf = _DEFAULT_ARG_CONFIG
         for overwrite_argconf in argconfs:
             # Apply any annotated argument configuration values.
             update_values = {}
-            for field in dataclasses.fields(overwrite_argconf):
-                value = getattr(overwrite_argconf, field.name)
+            for field_name in overwrite_argconf._record_fields:
+                value = getattr(overwrite_argconf, field_name)
                 # Handle default specially; we only want to apply it if it's
                 # explicitly set (i.e., not MISSING_NONPROP).
-                if field.name == "default":
+                if field_name == "default":
                     if value is not MISSING_NONPROP:
-                        update_values[field.name] = value
+                        update_values[field_name] = value
                 elif value is not None:
-                    update_values[field.name] = value
+                    update_values[field_name] = value
 
-            argconf = dataclasses.replace(argconf, **update_values)
+            argconf = argconf.replace(**update_values)
             if argconf.help is not None:
                 helptext = argconf.help
 
@@ -148,7 +154,7 @@ class FieldDefinition:
         )
 
         # Include markers set via context manager.
-        for context_markers in global_context_markers:
+        for context_markers in global_context_markers.stack:
             markers += context_markers
 
         # Only use argconf default if field default is missing.
@@ -163,7 +169,7 @@ class FieldDefinition:
             type_stripped=type_stripped,
             default=default,
             helptext=helptext,
-            markers=set(markers),
+            markers=frozenset(markers),
             custom_constructor=argconf.constructor_factory is not None,
             argconf=argconf,
             mutex_group=mutually_exclusive_groups[0]
@@ -180,7 +186,7 @@ class FieldDefinition:
         if not check_default_instances():
             type_stripped = _resolver.expand_union_types(type_stripped, default)
 
-        if type_stripped != out.type_stripped:
+        if type_stripped is not out.type_stripped:
             return out.with_new_type_stripped(type_stripped)
         else:
             return out
@@ -192,14 +198,53 @@ class FieldDefinition:
             new_type = Annotated[(new_type_stripped, *get_args(self.type)[1:])]  # type: ignore
         else:
             new_type = new_type_stripped  # type: ignore
-        return dataclasses.replace(
-            self,
+        return self.replace(
             type=new_type,  # type: ignore
             type_stripped=new_type_stripped,
         )
 
 
-@_unsafe_cache.unsafe_cache(maxsize=1024)
+def _is_struct_type_fast(typ: Any) -> bool | None:
+    """Avoid the cost of building a field list for common types. Returns `None` if we
+    should take the slow path instead."""
+
+    # Fast path: common primitive types are never struct types.
+    if type(typ) is type and typ in (int, str, float, bool, bytes, type(None)):
+        return False
+
+    # Users can define arbitrary struct rules.
+    if ConstructorRegistry._has_custom_rules() or check_default_instances():
+        return None
+
+    typ_stripped, metadata = _resolver.unwrap_annotated(typ, "all")
+    for x in metadata:
+        if isinstance(x, PrimitiveConstructorSpec):
+            return False
+        if isinstance(x, _confstruct._SubcommandConfig):
+            # Will impact the default value.
+            return None
+
+    if isinstance(typ_stripped, type):
+        # Note that we care about both dataclasses and subclasses of dataclasses.
+        if hasattr(typ_stripped, "__dataclass_fields__"):
+            return True
+        # If pathlib isn't imported, the type can't be a pathlib type.
+        pathlib = sys.modules.get("pathlib")
+        if (
+            isinstance(typ_stripped, enum.EnumMeta)
+            or (pathlib is not None and issubclass(typ_stripped, pathlib.PurePath))
+        ) and not issubclass(typ_stripped, tuple):
+            return False
+        return None
+
+    origin = get_origin(typ_stripped)
+    if is_typing_union(origin) or is_typing_literal(origin):
+        # These are supported by the primitive rules, and ignored by the struct rules.
+        spec = ConstructorRegistry.get_primitive_spec_from_annotation(typ, set())
+        return False if isinstance(spec, PrimitiveConstructorSpec) else None
+    return None
+
+
 def is_struct_type(
     typ: Type[Any] | Callable, default_instance: Any, in_union_context: bool
 ) -> bool:
@@ -212,9 +257,9 @@ def is_struct_type(
     without defaults to be treated as struct types (for subcommand creation).
     """
 
-    # Fast path: common primitive types are never struct types.
-    if type(typ) is type and typ in (int, str, float, bool, bytes, type(None)):
-        return False
+    maybe_out = _is_struct_type_fast(typ)
+    if maybe_out is not None:
+        return maybe_out
 
     list_or_error = field_list_from_type_or_callable(
         typ,
@@ -426,13 +471,24 @@ def _field_list_from_function(
             "Lambda functions cannot be type-annotated!"
         )
 
-    # Get type annotations, docstrings.
-    docstring = inspect.getdoc(f)
-    docstring_from_arg_name = {}
-    if docstring is not None:
-        for param_doc in docstring_parser.parse(docstring).params:
-            docstring_from_arg_name[param_doc.arg_name] = param_doc.description
-    del docstring
+    # Parse docstrings lazily. This function will be shared by all of the arguments.
+    docstring_from_arg_name: dict[str, str | None] | None = None
+
+    def get_param_helptext(name: str) -> str | None:
+        nonlocal docstring_from_arg_name
+        if docstring_from_arg_name is None:
+            import docstring_parser
+
+            docstring_from_arg_name = {
+                param_doc.arg_name: param_doc.description
+                for param_doc in docstring_parser.parse(inspect.getdoc(f) or "").params
+            }
+        helptext = docstring_from_arg_name.get(name)
+        if helptext is None and inspect.isclass(f_before_init_unwrap):
+            helptext = _docstrings.get_field_docstring(
+                f_before_init_unwrap, name, markers
+            )
+        return helptext
 
     # Get hints if we haven't done it already.
     # This will throw a type error for torch.device, typing.Dict, etc.
@@ -466,15 +522,7 @@ def _field_list_from_function(
         default = param.default
 
         # Get helptext from docstring.
-        helptext = docstring_from_arg_name.get(param.name)
-        if helptext is None and inspect.isclass(f_before_init_unwrap):
-            # Lazy docstring parsing: use partial to defer expensive parsing.
-            helptext = functools.partial(
-                _docstrings.get_field_docstring,
-                f_before_init_unwrap,
-                param.name,
-                markers,
-            )
+        helptext = functools.partial(get_param_helptext, param.name)
 
         # Set call_mode and markers for positional + variadic arguments.
         func_markers: Tuple[Any, ...] = ()
