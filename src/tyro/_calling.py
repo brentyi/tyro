@@ -260,7 +260,8 @@ def callable_with_args(
             continue
 
         if field.call_mode == "unpack_args":
-            if len(positional_args) == 0 and len(kwargs) > 0:
+            # Parameters that precede *args must all be passed positionally.
+            if len(kwargs) > 0:
                 positional_args.extend(kwargs.values())
                 kwargs.clear()
             # Handle missing value for *args - track it for _OPTIONAL_GROUP logic.

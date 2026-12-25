@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+from typing import Tuple
 
 import pytest
 
@@ -63,3 +64,14 @@ def test_valueerror_no_message_in_constructor() -> None:
     # Should produce a SystemExit with a clean error, not an IndexError.
     with pytest.raises(SystemExit):
         tyro.cli(main, args=["--val.x", "20"])
+
+
+def test_varargs_after_positional_only_and_positional_or_keyword() -> None:
+    def main(a: int, /, b: str, *rest: str) -> Tuple[int, str, Tuple[str, ...]]:
+        return a, b, rest
+
+    assert tyro.cli(main, args=["1", "--b", "x", "--rest", "y", "z"]) == (
+        1,
+        "x",
+        ("y", "z"),
+    )
