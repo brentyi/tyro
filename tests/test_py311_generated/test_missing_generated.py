@@ -201,3 +201,84 @@ def test_missing_in_tuple_pair_subcommands() -> None:
         Parent,
         args=["children.0:child2", "--children.0.b", "5"],
     ) == Parent((Child2(5), Child2(2)))
+
+
+def test_missing_in_plain_class_and_callable() -> None:
+    """tyro.MISSING should propagate into plain classes and callables."""
+
+    @dataclasses.dataclass
+    class Inner:
+        x: int = 10
+
+    class PlainChild:
+        def __init__(
+            self,
+            a: int = 1,
+            *,
+            b: str = "hello",
+            inner: Inner = Inner(),
+        ) -> None:
+            self.a = a
+            self.b = b
+            self.inner = inner
+
+        def __eq__(self, other: object) -> bool:
+            return (
+                isinstance(other, PlainChild)
+                and self.a == other.a
+                and self.b == other.b
+                and self.inner == other.inner
+            )
+
+    @dataclasses.dataclass
+    class Parent:
+        child: PlainChild = tyro.MISSING
+
+    # Direct default=tyro.MISSING overrides parameter defaults and propagates to nested structs.
+    with pytest.raises(SystemExit):
+        tyro.cli(PlainChild, default=tyro.MISSING, args=[])
+    with pytest.raises(SystemExit):
+        tyro.cli(PlainChild, default=tyro.MISSING, args=["--a", "2", "--b", "hi"])
+    assert tyro.cli(
+        PlainChild,
+        default=tyro.MISSING,
+        args=["--a", "2", "--b", "hi", "--inner.x", "99"],
+    ) == PlainChild(2, b="hi", inner=Inner(99))
+
+    # MISSING_NONPROP preserves parameter defaults.
+    assert tyro.cli(PlainChild, default=tyro.MISSING_NONPROP, args=[]) == PlainChild(
+        1, b="hello", inner=Inner(10)
+    )
+
+    # Nested inside a dataclass with = tyro.MISSING.
+    with pytest.raises(SystemExit):
+        tyro.cli(Parent, args=[])
+    assert tyro.cli(
+        Parent,
+        args=["--child.a", "3", "--child.b", "ok", "--child.inner.x", "7"],
+    ) == Parent(child=PlainChild(3, b="ok", inner=Inner(7)))
+
+    # Function parameter with = tyro.MISSING.
+    def main(child: PlainChild = tyro.MISSING) -> PlainChild:
+        return child
+
+    with pytest.raises(SystemExit):
+        tyro.cli(main, args=[])
+    assert tyro.cli(
+        main,
+        args=["--child.a", "4", "--child.b", "fn", "--child.inner.x", "8"],
+    ) == PlainChild(4, b="fn", inner=Inner(8))
+
+    # Variadic *args and **kwargs remain optional when default=tyro.MISSING.
+    class VariadicClass:
+        def __init__(self, a: int = 1, *rest: int, **extra: str) -> None:
+            self.a = a
+            self.rest = rest
+            self.extra = extra
+
+    with pytest.raises(SystemExit):
+        tyro.cli(VariadicClass, default=tyro.MISSING, args=[])
+    out = tyro.cli(VariadicClass, default=tyro.MISSING, args=["--a", "5"])
+    assert out.a == 5
+    assert out.rest == ()
+    assert out.extra == {}

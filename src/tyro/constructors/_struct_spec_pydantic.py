@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Dict
 from typing_extensions import cast
 
 from .. import _docstrings, _resolver
-from .._singleton import MISSING_NONPROP, is_missing
+from .._singleton import MISSING, MISSING_NONPROP, is_missing
 from ._struct_spec import StructConstructorSpec, StructFieldSpec, StructTypeInfo
 
 if TYPE_CHECKING:
@@ -21,6 +21,10 @@ def _get_pydantic_v1_field_default(
     parent_default_instance: Any,
 ) -> Any:
     """Helper for getting the default instance for a Pydantic field."""
+    # If the model's parent is explicitly marked MISSING, mark this field as missing
+    # as well.
+    if parent_default_instance is MISSING:
+        return MISSING
 
     # Try grabbing default from parent instance.
     if not is_missing(parent_default_instance) and parent_default_instance is not None:
@@ -41,6 +45,10 @@ def _get_pydantic_v2_field_default(
     parent_default_instance: Any,
 ) -> Any:
     """Helper for getting the default instance for a Pydantic field."""
+    # If the model's parent is explicitly marked MISSING, mark this field as missing
+    # as well.
+    if parent_default_instance is MISSING:
+        return MISSING
 
     # Try grabbing default from parent instance.
     if not is_missing(parent_default_instance) and parent_default_instance is not None:
