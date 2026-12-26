@@ -304,3 +304,71 @@ def test_nested_model_docstring_as_group_description() -> None:
 
     helptext = get_helptext_with_checks(Workflow)
     assert "Settings related to downsampling." in helptext
+
+
+def test_pydantic_missing_propagation() -> None:
+    """tyro.MISSING should propagate into Pydantic v2 models and override field defaults."""
+    import dataclasses
+
+    class Leaf(BaseModel):
+        a: int = 1
+        b: str = Field(default_factory=lambda: "hello")
+
+    class Mid(BaseModel):
+        leaf: Leaf = Leaf()
+        c: float = 2.5
+
+    class ParentModel(BaseModel):
+        child: Leaf = tyro.MISSING
+
+    @dataclasses.dataclass
+    class ParentDataclass:
+        mid: Mid = tyro.MISSING
+
+    # Direct default=tyro.MISSING makes all fields required.
+    with pytest.raises(SystemExit):
+        tyro.cli(Leaf, default=tyro.MISSING, args=[])
+    with pytest.raises(SystemExit):
+        tyro.cli(Leaf, default=tyro.MISSING, args=["--a", "10"])
+    assert tyro.cli(
+        Leaf, default=tyro.MISSING, args=["--a", "10", "--b", "world"]
+    ) == Leaf(a=10, b="world")
+
+    # MISSING_NONPROP preserves field defaults.
+    assert tyro.cli(Leaf, default=tyro.MISSING_NONPROP, args=[]) == Leaf(a=1, b="hello")
+
+    # tyro.MISSING as a field default on a Pydantic model propagates to child.
+    with pytest.raises(SystemExit):
+        tyro.cli(ParentModel, args=[])
+    assert tyro.cli(
+        ParentModel, args=["--child.a", "7", "--child.b", "ok"]
+    ) == ParentModel(child=Leaf(a=7, b="ok"))
+
+    # Multi-level propagation through nested Pydantic models.
+    with pytest.raises(SystemExit):
+        tyro.cli(ParentDataclass, args=[])
+    with pytest.raises(SystemExit):
+        tyro.cli(ParentDataclass, args=["--mid.c", "3.0", "--mid.leaf.a", "2"])
+    assert tyro.cli(
+        ParentDataclass,
+        args=["--mid.c", "3.0", "--mid.leaf.a", "2", "--mid.leaf.b", "nested"],
+    ) == ParentDataclass(mid=Mid(leaf=Leaf(a=2, b="nested"), c=3.0))
+
+
+@pytest.mark.skipif(
+    sys.version_info >= (3, 14), reason="Pydantic v1 does not support Python 3.14"
+)
+def test_pydantic_v1_missing_propagation() -> None:
+    """tyro.MISSING should propagate into Pydantic v1 models and override field defaults."""
+    with pytest.raises(SystemExit):
+        tyro.cli(InsideV1, default=tyro.MISSING, args=[])
+    assert tyro.cli(InsideV1, default=tyro.MISSING, args=["--x", "42"]) == InsideV1(
+        x=42
+    )
+    assert tyro.cli(InsideV1, default=tyro.MISSING_NONPROP, args=[]) == InsideV1(x=1)
+
+    with pytest.raises(SystemExit):
+        tyro.cli(MiddleV1, default=tyro.MISSING, args=[])
+    assert tyro.cli(MiddleV1, default=tyro.MISSING, args=["--i.x", "9"]) == MiddleV1(
+        i=InsideV1(x=9)
+    )

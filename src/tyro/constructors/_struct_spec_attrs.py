@@ -4,7 +4,7 @@ import functools
 import sys
 
 from .. import _docstrings, _resolver
-from .._singleton import MISSING_NONPROP, is_missing
+from .._singleton import MISSING, MISSING_NONPROP, is_missing
 from ._struct_spec import StructConstructorSpec, StructFieldSpec, StructTypeInfo
 
 
@@ -63,7 +63,9 @@ def attrs_rule(info: StructTypeInfo) -> StructConstructorSpec | None:
         else:
             # Default handling for init=True fields.
             default = attr_field.default
-            if not is_missing(info.default):
+            if info.default is MISSING:
+                default = MISSING
+            elif not is_missing(info.default):
                 assert hasattr(info.default, name)
                 default = getattr(info.default, name)
             elif default is attr.NOTHING:

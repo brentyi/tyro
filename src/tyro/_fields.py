@@ -25,7 +25,7 @@ from tyro.constructors._primitive_spec import PrimitiveConstructorSpec
 
 from . import _docstrings, _resolver, _strings, _unsafe_cache
 from . import _fmtlib as fmt
-from ._singleton import MISSING_NONPROP, is_missing
+from ._singleton import MISSING, MISSING_NONPROP, is_missing
 from ._typing_compat import is_typing_annotated, is_typing_unpack
 from .conf import _confstruct, _markers
 from .constructors._registry import ConstructorRegistry, check_default_instances
@@ -527,6 +527,13 @@ def _field_list_from_function(
                 # a `default=` instance for a **kwargs parameter is dropped.
                 if is_missing(default_instance):
                     default = {}
+
+        # Propagate tyro.MISSING to non-variadic parameters, overriding defaults.
+        if default_instance is MISSING and param.kind not in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            default = MISSING
 
         with FieldDefinition.marker_context(func_markers):
             field_list.append(

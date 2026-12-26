@@ -519,3 +519,42 @@ def test_msgspec_nested_default_instance() -> None:
         "Expected x value from the default instance"
     )
     assert tyro.cli(Outside, args=["--m.i.x", "3"]).m.i.x == 3
+
+
+def test_msgspec_missing_propagation() -> None:
+    """tyro.MISSING should propagate into msgspec.Struct and override field defaults."""
+    import dataclasses
+
+    class Leaf(msgspec.Struct, frozen=True):
+        a: int = 1
+        b: str = msgspec.field(default_factory=lambda: "hello")
+
+    class Mid(msgspec.Struct, frozen=True):
+        leaf: Leaf = Leaf()
+        c: int = 2
+
+    @dataclasses.dataclass
+    class ParentDataclass:
+        mid: Mid = tyro.MISSING
+
+    # Direct default=tyro.MISSING makes all fields required.
+    with pytest.raises(SystemExit):
+        tyro.cli(Leaf, default=tyro.MISSING, args=[])
+    with pytest.raises(SystemExit):
+        tyro.cli(Leaf, default=tyro.MISSING, args=["--a", "4"])
+    assert tyro.cli(
+        Leaf, default=tyro.MISSING, args=["--a", "4", "--b", "world"]
+    ) == Leaf(a=4, b="world")
+
+    # MISSING_NONPROP preserves field defaults.
+    assert tyro.cli(Leaf, default=tyro.MISSING_NONPROP, args=[]) == Leaf(a=1, b="hello")
+
+    # Multi-level propagation through nested msgspec.Struct.
+    with pytest.raises(SystemExit):
+        tyro.cli(ParentDataclass, args=[])
+    with pytest.raises(SystemExit):
+        tyro.cli(ParentDataclass, args=["--mid.c", "9", "--mid.leaf.a", "8"])
+    assert tyro.cli(
+        ParentDataclass,
+        args=["--mid.c", "9", "--mid.leaf.a", "8", "--mid.leaf.b", "nested"],
+    ) == ParentDataclass(mid=Mid(leaf=Leaf(a=8, b="nested"), c=9))

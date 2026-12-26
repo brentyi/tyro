@@ -246,3 +246,51 @@ def test_attrs_factory_takes_self() -> None:
     # Providing --y should fail since it's not a CLI argument.
     with pytest.raises(SystemExit):
         tyro.cli(FactoryTakesSelf, args=["--x", "10", "--y", "30"])
+
+
+@define
+class _AttrsMissingLeaf:
+    a: int = 1
+    b: str = field(factory=lambda: "hello")
+    derived: int = field(default=99, init=False)
+
+
+@define
+class _AttrsMissingParent:
+    leaf: _AttrsMissingLeaf = tyro.MISSING
+
+
+def test_attrs_missing_propagation() -> None:
+    """tyro.MISSING should propagate into attrs classes and override field defaults."""
+    import dataclasses
+
+    @dataclasses.dataclass
+    class ParentDataclass:
+        leaf: _AttrsMissingLeaf = tyro.MISSING
+
+    # Direct default=tyro.MISSING makes all init=True fields required.
+    with pytest.raises(SystemExit):
+        tyro.cli(_AttrsMissingLeaf, default=tyro.MISSING, args=[])
+    with pytest.raises(SystemExit):
+        tyro.cli(_AttrsMissingLeaf, default=tyro.MISSING, args=["--a", "5"])
+    assert tyro.cli(
+        _AttrsMissingLeaf, default=tyro.MISSING, args=["--a", "5", "--b", "world"]
+    ) == _AttrsMissingLeaf(a=5, b="world")
+
+    # MISSING_NONPROP preserves field defaults.
+    assert tyro.cli(
+        _AttrsMissingLeaf, default=tyro.MISSING_NONPROP, args=[]
+    ) == _AttrsMissingLeaf(a=1, b="hello")
+
+    # Nested propagation in attrs and dataclass parents.
+    with pytest.raises(SystemExit):
+        tyro.cli(_AttrsMissingParent, args=[])
+    assert tyro.cli(
+        _AttrsMissingParent, args=["--leaf.a", "2", "--leaf.b", "ok"]
+    ) == _AttrsMissingParent(leaf=_AttrsMissingLeaf(a=2, b="ok"))
+
+    with pytest.raises(SystemExit):
+        tyro.cli(ParentDataclass, args=[])
+    assert tyro.cli(
+        ParentDataclass, args=["--leaf.a", "3", "--leaf.b", "yes"]
+    ) == ParentDataclass(leaf=_AttrsMissingLeaf(a=3, b="yes"))
