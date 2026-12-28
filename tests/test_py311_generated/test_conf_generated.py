@@ -2129,6 +2129,28 @@ def test_helptext_from_contents_off() -> None:
 
 
 @dataclasses.dataclass
+class HelptextFromCommentsOuter:
+    inner: Config = dataclasses.field(default_factory=Config)
+
+
+@dataclasses.dataclass
+class HelptextFromCommentsOffOuter:
+    inner: tyro.conf.HelptextFromCommentsOff[Config] = dataclasses.field(
+        default_factory=Config
+    )
+
+
+def test_helptext_from_comments_off_nested() -> None:
+    assert "Comment in helptext." in get_helptext_with_checks(HelptextFromCommentsOuter)
+    assert "Comment in helptext." not in get_helptext_with_checks(
+        HelptextFromCommentsOuter, config=(tyro.conf.HelptextFromCommentsOff,)
+    )
+    assert "Comment in helptext." not in get_helptext_with_checks(
+        HelptextFromCommentsOffOuter
+    )
+
+
+@dataclasses.dataclass
 class ShowSourcePathInner:
     z: int = 0
 

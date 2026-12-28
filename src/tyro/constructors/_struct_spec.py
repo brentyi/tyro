@@ -105,7 +105,19 @@ class StructTypeInfo:
     def make(
         f: Type | Callable, default: Any, in_union_context: bool
     ) -> StructTypeInfo:
+        from .._fields import global_context_markers
+
         _, parent_markers = _resolver.unwrap_annotated(f, _markers._Marker)
+
+        # Struct rules look up comments themselves, so they need to know if an
+        # outer struct or `config=` turned them off. Other inherited markers are
+        # applied to each field in `FieldDefinition.make()`.
+        if any(
+            _markers.HelptextFromCommentsOff in markers
+            for markers in global_context_markers
+        ):
+            parent_markers += (_markers.HelptextFromCommentsOff,)
+
         f, found_subcommand_configs = _resolver.unwrap_annotated(
             f, _confstruct._SubcommandConfig
         )
