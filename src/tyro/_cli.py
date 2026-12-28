@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import os
 import pathlib
 import shutil
 import sys
@@ -635,7 +636,7 @@ def _cli_impl(
 
         # Parse arguments using the backend.
         if prog is None:
-            prog = sys.argv[0]
+            prog = os.path.basename(sys.argv[0])
 
         with _settings.timing_context("Parsing arguments"):
             value_from_prefixed_field_name, unknown_args = backend.parse_args(
