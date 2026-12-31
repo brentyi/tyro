@@ -410,6 +410,24 @@ def test_enum_values_ints() -> None:
         assert tyro.cli(EnumClassA, args=["--color", "RED"])
 
 
+def test_flag_enum_values() -> None:
+    class Mode(enum.IntFlag):
+        NONE = 0
+        READ = 1
+        WRITE = 2
+        BOTH = READ | WRITE
+        ALL = BOTH
+
+    def main(mode: Annotated[Mode, tyro.conf.EnumChoicesFromValues]) -> Mode:
+        return mode
+
+    assert tyro.cli(main, args=["--mode", "0"]) is Mode.NONE
+    assert tyro.cli(main, args=["--mode", "3"]) is Mode.BOTH
+    assert "{0,1,2,3}" in get_helptext_with_checks(main)
+    with pytest.raises(SystemExit):
+        tyro.cli(main, args=["--mode", "4"])
+
+
 def test_literal() -> None:
     @dataclasses.dataclass
     class A:

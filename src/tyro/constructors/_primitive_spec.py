@@ -409,21 +409,20 @@ def apply_default_primitive_rules(registry: ConstructorRegistry) -> None:
         ):
             return None
         cast_type = cast(Type[enum.Enum], type_info.type)
+        members: collections.abc.Mapping[str, enum.Enum] = cast_type.__members__
         if _markers.EnumChoicesFromValues in type_info.markers:
-            choices = tuple(str(m.value) for m in cast_type)
-        else:
-            choices = tuple(type_info.type.__members__.keys())
+            # Iterating a Flag skips named zero and composite members. Keep the
+            # first member for each CLI value, including when aliases exist.
+            by_value: dict[str, enum.Enum] = {}
+            for member in members.values():
+                by_value.setdefault(str(member.value), member)
+            members = by_value
+        choices = tuple(members)
 
         return PrimitiveConstructorSpec(
             nargs=1,
             metavar="{" + ",".join(choices) + "}",
-            instance_from_str=lambda args: (
-                next(
-                    iter(member for member in cast_type if str(member.value) == args[0])
-                )
-                if _markers.EnumChoicesFromValues in type_info.markers
-                else cast_type[args[0]]
-            ),
+            instance_from_str=lambda args: members[args[0]],
             is_instance=lambda x: isinstance(x, cast_type),
             str_from_instance=lambda instance: [
                 str(instance.value)
