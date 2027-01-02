@@ -1,7 +1,7 @@
 """Msgspec integration
 
 In addition to standard dataclasses, :func:`tyro.cli()` also supports
-`msgspec <https://jcristharif.com/msgspec/>`_ structs.
+`msgspec <https://msgspec.dev/>`_ structs.
 
 Usage:
 
